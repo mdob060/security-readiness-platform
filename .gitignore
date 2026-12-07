@@ -1,0 +1,12 @@
+keys/
+data/
+results/*
+!results/.gitkeep
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+dist/
+.env

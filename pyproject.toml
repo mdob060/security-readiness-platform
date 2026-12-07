@@ -1,0 +1,14 @@
+[project]
+name = "aegis"
+version = "1.0.0"
+description = "AEGIS: Zero-Trust Multi-CDN Security Architecture (graduation project 2027)"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["B008", "E501"]

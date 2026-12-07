@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEGIS · Zero-Trust Multi-CDN Console</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/aegis-verify.js"></script>
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>AEGIS</b><span>Zero-Trust Multi-CDN Security Architecture</span></div>
+  <div class="pills">
+    <span class="pill">Requests <b id="p-req">0</b></span>
+    <span class="pill">Verified <b id="p-ok">0</b></span>
+    <span class="pill">Failovers <b id="p-fo">0</b></span>
+    <span class="pill">Fail-closed <b id="p-fc">0</b></span>
+    <span class="pill">Log <b id="p-log">0</b></span>
+    <span class="pill" id="p-sw">SW: off</span>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-view="overview" class="active">Overview</button>
+  <button data-view="console">Request console</button>
+  <button data-view="scenarios">Committee demo</button>
+  <button data-view="bench">Benchmark</button>
+  <button data-view="log">Transparency log</button>
+  <button data-view="bft">BFT monitor</button>
+  <button data-view="vaccine">Config Vaccine</button>
+  <button data-view="ai">AI advisory</button>
+  <button data-view="sw">Service Worker</button>
+</nav>
+
+<main>
+<!-- ================================================================ OVERVIEW -->
+<section class="view active" id="view-overview">
+  <div class="tiles" id="tiles"></div>
+  <div class="grid g2">
+    <div class="card">
+      <h2>Topology</h2>
+      <p class="sub">Browser → Verification Gateway → Edge A / Edge B → Origin. Link colour = last observed state.</p>
+      <svg class="topo" id="topo" viewBox="0 0 760 300" role="img" aria-label="AEGIS topology"></svg>
+    </div>
+    <div class="card">
+      <h2>Gateway latency, last 60 requests</h2>
+      <p class="sub">End-to-end time per request (ms), measured by the gateway.</p>
+      <div class="chart-wrap" id="chart-wrap">
+        <svg class="chart" id="chart" role="img" aria-label="Latency per request"></svg>
+        <div class="tooltip" id="tip"></div>
+      </div>
+      <div class="legend">
+        <span><i style="background:var(--series-1)"></i>Verified, first edge</span>
+        <span><i style="background:var(--series-2)"></i>Verified after failover</span>
+        <span><i style="background:var(--critical)"></i>✕ Fail-closed (502)</span>
+      </div>
+    </div>
+  </div>
+  <h3 style="margin:22px 0 10px">Edge providers (lab control)</h3>
+  <div class="grid g2" id="edge-cards"></div>
+  <div class="card" style="margin-top:16px">
+    <div class="row" style="justify-content:space-between">
+      <div><h2>Recent decisions</h2><p class="sub">Every accept / reject is appended to the Merkle log.</p></div>
+      <div class="row">
+        <button class="btn" id="btn-traffic">Send 20 requests</button>
+        <button class="btn" id="btn-publish">Publish new release</button>
+        <button class="btn danger" id="btn-reset">Reset lab</button>
+      </div>
+    </div>
+    <table><thead><tr><th>Time</th><th>Path</th><th>Result</th><th>Edge</th><th>Attempts</th><th class="num">ms</th><th>Log #</th></tr></thead>
+      <tbody id="events"></tbody></table>
+  </div>
+</section>
+
+<!-- ================================================================ CONSOLE -->
+<section class="view" id="view-console">
+  <div class="grid g2">
+    <div class="card">
+      <h2>Send a request through AEGIS</h2>
+      <p class="sub">The gateway verifies; your browser then re-verifies the same signature with WebCrypto (Ed25519).</p>
+      <div class="row">
+        <button class="btn primary" data-req="/fetch">GET /fetch</button>
+        <button class="btn" data-req="/c/data/manifest.json">GET /c/data/manifest.json</button>
+        <button class="btn" data-req="/api/time">GET /api/time (challenge)</button>
+        <button class="btn" data-req="/c/missing.html">GET /c/missing.html (signed 404)</button>
+        <button class="btn" id="btn-e2e">GET /api/secure-note (E2E)</button>
+      </div>
+      <div id="req-result" style="margin-top:14px"></div>
+    </div>
+    <div class="card">
+      <h2>Verified page preview</h2>
+      <p class="sub">/c/index.html rendered from gateway-verified bytes.</p>
+      <div class="row"><button class="btn" id="btn-preview">Reload preview</button></div>
+      <iframe class="preview" id="preview" title="verified page" sandbox=""></iframe>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ SCENARIOS -->
+<section class="view" id="view-scenarios">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h2>Committee demonstration (guide §10 and §14)</h2>
+        <p class="sub">Each scenario resets the lab, configures the edges, sends a real request and checks the expected verdict.</p></div>
+      <button class="btn primary" id="btn-scen">Run all scenarios</button>
+    </div>
+    <div id="scen-summary"></div>
+    <table><thead><tr><th>#</th><th>Scenario</th><th>Expected</th><th>Observed</th><th class="num">ms</th><th>Result</th></tr></thead>
+      <tbody id="scen-body"><tr><td colspan="6" class="muted">Not run yet.</td></tr></tbody></table>
+  </div>
+</section>
+
+<!-- ================================================================ BENCH -->
+<section class="view" id="view-bench">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h2>Measured benchmark</h2>
+        <p class="sub">Detection rate, false-positive rate, verification and failover latency. Mean, median, P95 and n are always reported together.</p></div>
+      <div class="row"><label>n per scenario <input type="number" id="bench-n" value="100" min="5" max="2000"></label>
+        <button class="btn primary" id="btn-bench">Run</button></div>
+    </div>
+    <div id="bench-out" class="muted">Not run yet. Numbers appear only after measurement.</div>
+  </div>
+</section>
+
+<!-- ================================================================ LOG -->
+<section class="view" id="view-log">
+  <div class="grid g2">
+    <div class="card">
+      <h2>Signed tree head</h2>
+      <p class="sub">RFC 9162-style Merkle tree; root signed with the gateway audit key.</p>
+      <dl class="kv" id="sth"></dl>
+      <div class="row" style="margin-top:10px"><button class="btn" id="btn-sth">Refresh</button>
+        <button class="btn" id="btn-sth-verify">Verify STH signature in browser</button></div>
+      <div id="sth-verify" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>Inclusion proof</h2>
+      <p class="sub">The browser recomputes the root from the leaf and audit path (SHA-256, WebCrypto).</p>
+      <div class="row"><label>Entry # <input type="number" id="proof-i" value="0" min="0"></label>
+        <button class="btn primary" id="btn-proof">Fetch & verify</button></div>
+      <div id="proof-out" style="margin-top:10px"></div>
+    </div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2>Latest entries</h2>
+    <table><thead><tr><th>#</th><th>Time</th><th>Decision</th><th>Reason</th><th>Edge</th><th>Path</th><th>Leaf hash</th></tr></thead>
+      <tbody id="log-body"></tbody></table>
+  </div>
+</section>
+
+<!-- ================================================================ BFT -->
+<section class="view" id="view-bft">
+  <div class="card">
+    <h2>Independent monitoring: 7 nodes, quorum certificates</h2>
+    <p class="sub" id="bft-model"></p>
+    <div id="bft-out" class="muted">Loading…</div>
+  </div>
+</section>
+
+<!-- ================================================================ VACCINE -->
+<section class="view" id="view-vaccine">
+  <div class="grid g2">
+    <div class="card">
+      <h2>Edge configuration candidate</h2>
+      <p class="sub">size → parse → schema → semantic → fuzz → canary → promote / rollback</p>
+      <div class="row" style="margin-bottom:8px"><select id="preset"></select>
+        <button class="btn" id="btn-validate">Validate only</button>
+        <button class="btn primary" id="btn-deploy">Validate + canary deploy</button></div>
+      <textarea id="cfg" spellcheck="false"></textarea>
+    </div>
+    <div class="card">
+      <h2>Pipeline result</h2>
+      <p class="sub">A config that passes validation can still fail the canary; the canary is then rolled back automatically.</p>
+      <div id="vaccine-out" class="muted">No run yet.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ AI -->
+<section class="view" id="view-ai">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><h2>AI security intelligence (advisory only)</h2>
+        <p class="sub">Isolation Forest + explainable rules over gateway telemetry. It has no authority over verification, rejection or failover.</p></div>
+      <button class="btn primary" id="btn-ai">Analyse now</button>
+    </div>
+    <div id="ai-out" class="muted">Send some traffic first, then analyse.</div>
+  </div>
+</section>
+
+<!-- ================================================================ SW -->
+<section class="view" id="view-sw">
+  <div class="grid g2">
+    <div class="card">
+      <h2>Browser self-healing (Service Worker)</h2>
+      <p class="sub">The SW verifies signatures itself, retries other providers, and falls back only to previously verified cache entries. It cannot protect the very first visit.</p>
+      <div class="row"><button class="btn primary" id="btn-sw-on">Register SW</button>
+        <button class="btn" id="btn-sw-off">Unregister</button></div>
+      <p class="muted" style="margin-top:10px">Demo: the buttons below bypass the gateway (<code>/raw/&lt;edge&gt;/…</code>, lab only), so the SW is the only verifier, as if the browser talked to the CDNs directly.</p>
+      <div class="row">
+        <button class="btn" data-raw="edge-a">Fetch raw via edge-a</button>
+        <button class="btn" data-raw="edge-b">Fetch raw via edge-b</button>
+      </div>
+      <div id="sw-out" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <h2>Service Worker events</h2>
+      <p class="sub">Messages posted by the SW.</p>
+      <pre class="out" id="sw-log">(no events)</pre>
+    </div>
+  </div>
+</section>
+</main>
+</body>
+</html>

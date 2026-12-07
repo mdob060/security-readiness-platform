@@ -1,0 +1,120 @@
+# AEGIS lab topology
+#   browser --127.0.0.1:8080--> gateway --net-a--> edge-a --net-a--> origin
+#                                       --net-b--> edge-b --net-b--> origin
+# net-a / net-b are internal (no internet, no host ports). Only the gateway is
+# published, and only on localhost. The origin alone mounts the private key.
+#
+#   python scripts/generate_keys.py
+#   LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) docker compose up --build -d
+#   docker compose --profile monitoring up -d      # + Prometheus & Grafana
+
+x-hardening: &hardening
+  image: aegis:1.0.0
+  user: "${LOCAL_UID:-10001}:${LOCAL_GID:-10001}"
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  environment: &env
+    AEGIS_ADMIN_TOKEN: ${AEGIS_ADMIN_TOKEN:?run "python scripts/generate_keys.py" first (it writes .env)}
+    AEGIS_EDGES: edge-a=http://edge-a:8000,edge-b=http://edge-b:8000
+    AEGIS_TRUST_STORE: /keys/public/trusted_keys.json
+
+services:
+  origin:
+    <<: *hardening
+    build: { context: ., dockerfile: docker/Dockerfile }
+    command: ["python", "-m", "uvicorn", "--factory", "aegis.origin.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *env
+      AEGIS_KEY_DIR: /keys/private
+      AEGIS_STATE_DIR: /state
+      AEGIS_CONTENT_TTL: "300"
+    volumes: ["./keys/private:/keys/private:ro", "./data/origin:/state"]
+    networks: [net-a, net-b]
+
+  edge-a:
+    <<: *hardening
+    command: ["python", "-m", "uvicorn", "--factory", "aegis.edge.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *env
+      EDGE_NAME: edge-a
+      ORIGIN_URL: http://origin:8000
+      EDGE_TAMPER: ${EDGE_A_TAMPER:-false}
+      EDGE_TAMPER_MODE: ${EDGE_A_TAMPER_MODE:-none}
+      EDGE_OFFLINE: ${EDGE_A_OFFLINE:-false}
+      HEALTH_PATH: __edge/state
+    networks: [net-a]
+    depends_on: [origin]
+
+  edge-b:
+    <<: *hardening
+    command: ["python", "-m", "uvicorn", "--factory", "aegis.edge.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *env
+      EDGE_NAME: edge-b
+      ORIGIN_URL: http://origin:8000
+      EDGE_TAMPER: ${EDGE_B_TAMPER:-false}
+      EDGE_TAMPER_MODE: ${EDGE_B_TAMPER_MODE:-none}
+      EDGE_OFFLINE: ${EDGE_B_OFFLINE:-false}
+      HEALTH_PATH: __edge/state
+    networks: [net-b]
+    depends_on: [origin]
+
+  monitor:
+    <<: *hardening
+    command: ["python", "-m", "uvicorn", "--factory", "aegis.monitor.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *env
+      MONITOR_NODES: "7"
+      MONITOR_F: "2"
+      MONITOR_BYZANTINE: "2"
+      MONITOR_INTERVAL: "5"
+    volumes: ["./keys/public:/keys/public:ro"]
+    networks: [net-a, net-b]
+    depends_on: [edge-a, edge-b]
+
+  gateway:
+    <<: *hardening
+    command: ["python", "-m", "uvicorn", "--factory", "aegis.gateway.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *env
+      AEGIS_AUDIT_KEY: /keys/audit/audit.pem
+      AEGIS_LOG_PATH: /data/transparency.jsonl
+      ORIGIN_ADMIN_URL: http://origin:8000
+      MONITOR_URL: http://monitor:8000
+      AEGIS_LAB_MODE: "true"
+      AEGIS_EDGE_TIMEOUT: "2.0"
+      AEGIS_HEDGE_MS: "0"
+    volumes:
+      - ./keys/public:/keys/public:ro
+      - ./keys/audit:/keys/audit:ro
+      - ./data:/data
+    ports: ["127.0.0.1:8080:8000"]
+    networks: [net-a, net-b, public]
+    depends_on: [edge-a, edge-b, monitor]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: [monitoring]
+    volumes: ["./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [public]
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: [monitoring]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [public]
+
+networks:
+  net-a: { internal: true }
+  net-b: { internal: true }
+  public: {}
