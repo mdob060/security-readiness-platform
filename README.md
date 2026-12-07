@@ -31,8 +31,10 @@ Browser ──► Verification Gateway ──► Edge A ──► Origin (Ed2551
 | **BFT monitoring** | 7 عقد بمفاتيح مستقلة، f=2، quorum = 2f+1 = 5، كشف equivocation، رفض أصوات مزوّرة، `no_quorum` عند الانقسام | `aegis/core/bft.py`, `aegis/monitor/` |
 | **Config Vaccine** | حجم → JSON صارم → schema صارم → قواعد دلالية → fuzzing → canary → promote / rollback تلقائي | `aegis/core/config_vaccine.py` |
 | **AI Security Intelligence** | Isolation Forest + قواعد قابلة للتفسير، ملخص وتوصيات. **استشاري فقط ولا سلطة له على القرار** | `aegis/core/anomaly.py` |
-| **Observability** | Prometheus metrics + لوحة Grafana جاهزة + لوحة تحكم ويب كاملة | `/metrics`, `monitoring/` |
-| **Tests** | 73 اختبار: وحدات + property-based (Hypothesis) + تكامل لكل سيناريوهات الوثيقة | `tests/` |
+| **AI SOC Agent** | وكيل ذكاء اصطناعي **مسؤول عن التشغيل**: يراقب كل 3 ثوانٍ، يفتح الحوادث، يعزل المزوّد المهاجِم، يفحص، يعيده للخدمة عند سلامته، ويكتب التقرير. محادثة بالعربي والإنجليزي. أدوات محددة بمستويات خطورة + موافقة بشرية للإجراءات العالية + تسجيل كل إجراء. **لا يملك أي أداة تمس التحقق التشفيري أو المفاتيح** (الوثيقة §6.8). عقلان: محرك قواعد محلي دائماً، و Claude API اختيارياً | `aegis/gateway/agent.py` |
+| **Identity & access** | شاشة افتتاحية (20 ثانية) باسم الطالب والجامعة والمشرف، تسجيل دخول (scrypt، جلسات HttpOnly/SameSite=Strict، قفل بعد المحاولات الفاشلة)، صلاحيات admin / viewer، حماية CSRF، تدقيق كل دخول وإجراء إداري في السجل الموقّع | `aegis/gateway/auth.py`, `config/branding.json` |
+| **Observability** | Prometheus metrics + لوحة Grafana + لوحة تحكم ويب منظمة (قائمة جانبية، عربي/إنجليزي، تنبيهات فورية، تقرير قابل للطباعة PDF، تصدير CSV/JSON) | `/metrics`, `monitoring/`, `/report` |
+| **Tests** | 94 اختباراً: وحدات + property-based (Hypothesis) + تكامل لكل سيناريوهات الوثيقة + الدخول والصلاحيات + الوكيل وضوابطه | `tests/` |
 
 ## 2. التشغيل السريع على Kali Linux
 
@@ -41,7 +43,7 @@ sudo apt install -y python3-venv docker.io docker-compose   # راجع docs/KALI
 cd aegis
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-python scripts/generate_keys.py            # keys + .env (admin token)
+python scripts/generate_keys.py            # keys + .env + أول مستخدم admin (تُطبع كلمة مروره)
 
 # الخيار A: Docker (موصى به للعرض)
 LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) docker compose up --build -d
@@ -53,10 +55,21 @@ python scripts/run_local.py
 curl -i http://127.0.0.1:8080/fetch        # يجب أن يظهر X-AEGIS-Verified: true
 ```
 
-افتح لوحة التحكم: **http://127.0.0.1:8080/**
+افتح: **http://127.0.0.1:8080/** ← شاشة افتتاحية 20 ثانية (اسمك، جامعتك، المشرف) ← تسجيل الدخول ← اللوحة.
 
-| تبويب | ماذا تعرض |
+* **الدخول أول مرة:** المستخدم `admin` وكلمة المرور في `data/initial_admin_password.txt` (تُطبع أيضاً عند تشغيل `generate_keys.py`). غيّرها من «الحساب والمستخدمون».
+* **بياناتك في الشاشة الافتتاحية والتقرير:** عدّل `config/branding.json` (والشعار اختياري: `config/logo.png`). مدة الشاشة: `splash_seconds`.
+* **مستخدمون من الطرفية:** `python scripts/manage_users.py add student --role viewer`.
+* **عقل Claude للوكيل (اختياري):** ضع `ANTHROPIC_API_KEY=...` في ملف `.env` ثم `docker compose up -d`. بدونه يعمل الوكيل بمحرك القواعد المحلي.
+* **الأتمتة (curl):** أرسل الترويسة `x-aegis-admin-token: $(cat keys/admin_token)`.
+
+| الصفحة | ماذا تعرض |
 |---|---|
+| الوكيل الذكي (AI) | محادثة مع الوكيل، الحوادث وخطواتها، الموافقات المعلقة، سجل إجراءاته، مستوى الاستقلالية (مراقبة / مساعد / مستقل) |
+| التقارير والتصدير | تقرير كامل قابل للطباعة/PDF، تصدير السجل والسيناريوهات والأداء |
+| الإعدادات | المهلة، الطلبات الاحتياطية، مدد القواطع، الحداثة الصارمة |
+| الحساب والمستخدمون | تغيير كلمة المرور، إضافة/حذف مستخدمين، الجلسات النشطة |
+| عن المشروع | بيانات الطالب والجامعة والمشرف وملخص النظام |
 | Overview | المخطط الحي، زمن الاستجابة، التحكم بالمزوّدين (tamper / offline / black-hole / latency)، القرارات الأخيرة |
 | Request console | إرسال طلب، ثم **تحقق مستقل داخل المتصفح**، وعرض signature base، وفك تشفير E2E في المتصفح |
 | Committee demo | 15 سيناريو آلياً مع PASS/FAIL |
@@ -124,10 +137,12 @@ aegis/
                    bft, config_vaccine, anomaly, breaker, transport
   origin/          signing origin server
   edge/            simulated CDN edge with hostile modes
-  gateway/         verification gateway, lab automation, dashboard (static/)
+  gateway/         verification gateway, lab automation, auth (login/RBAC), branding,
+                   AI SOC agent (agent.py), dashboard + splash + login + report (static/)
   monitor/         7-node BFT monitoring service
-scripts/           generate_keys, rotate_keys, run_local, benchmark
-tests/             73 tests + in-process topology
+config/            branding.json (student / university / supervisor), optional logo
+scripts/           generate_keys, rotate_keys, run_local, benchmark, manage_users
+tests/             94 tests + in-process topology
 docker/ docker-compose.yml monitoring/   deployment and observability
 docs/              architecture, threat model, testing, demo script, Kali setup, roadmap
 ```
@@ -136,6 +151,7 @@ docs/              architecture, threat model, testing, demo script, Kali setup,
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): المعمارية، مسار الطلب، صيغة التوقيع، الـ API
 * [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): نموذج التهديد والافتراضات والحدود (القسم 13)
+* [docs/AI_AGENT.md](docs/AI_AGENT.md): تصميم الوكيل الذكي، ضوابطه، وسيناريو عرضه أمام اللجنة
 * [docs/TESTING.md](docs/TESTING.md): الاختبارات ومنهجية القياس
 * [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md): سيناريو العرض أمام اللجنة خطوة بخطوة (القسم 14)
 * [docs/KALI_SETUP.md](docs/KALI_SETUP.md): تجهيز Kali داخل VMware (القسم 8)

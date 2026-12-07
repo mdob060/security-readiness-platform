@@ -29,7 +29,28 @@ def main() -> None:
     trust_file = root / "public" / "trusted_keys.json"
     if trust_file.exists() and not args.force:
         print(f"[=] keys already exist in {root}/ (use --force to regenerate)")
-        return
+    else:
+        make_keys(root, trust_file)
+    ensure_users()
+
+
+def ensure_users() -> None:
+    """Create data/users.json with an initial 'admin' account (first run only)."""
+    from aegis.gateway.auth import UserStore
+    data = Path(__file__).resolve().parents[1] / "data"
+    data.mkdir(exist_ok=True)
+    pw_file = data / "initial_admin_password.txt"
+    store = UserStore(data / "users.json")
+    pw = store.ensure_admin(pw_file)
+    if pw:
+        print(f"[+] dashboard login    : user 'admin'  password '{pw}'  (saved in {pw_file})")
+    elif pw_file.exists():
+        print(f"[=] dashboard users exist; initial admin password (if unchanged) is in {pw_file}")
+    else:
+        print("[=] dashboard users exist (manage them with scripts/manage_users.py)")
+
+
+def make_keys(root: Path, trust_file: Path) -> None:
     kid = "origin-" + time.strftime("%Y%m%d-%H%M%S")
     key = SigningKey.generate(kid)
     key.save(root / "private" / f"{kid}.pem")

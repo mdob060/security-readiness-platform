@@ -6,6 +6,7 @@ presented without its context (engineering guide, section 11).
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import platform
 import statistics
@@ -76,7 +77,19 @@ class LabController:
         return r.json()
 
     # ------------------------------------------------------------------ scenarios
+    @contextlib.contextmanager
+    def drill(self):
+        self.gw.drill += 1
+        try:
+            yield
+        finally:
+            self.gw.drill -= 1
+
     async def run_scenarios(self) -> dict:
+        with self.drill():
+            return await self._run_scenarios()
+
+    async def _run_scenarios(self) -> dict:
         names = [e.name for e in self.gw.edges]
         a = names[0]
         b = names[1] if len(names) > 1 else names[0]
@@ -164,6 +177,10 @@ class LabController:
 
     # ------------------------------------------------------------------ benchmark
     async def benchmark(self, n: int = 50) -> dict:
+        with self.drill():
+            return await self._benchmark(n)
+
+    async def _benchmark(self, n: int = 50) -> dict:
         n = max(5, min(n, 2000))
         names = [e.name for e in self.gw.edges]
         a = names[0]
@@ -223,6 +240,10 @@ class LabController:
 
     # ------------------------------------------------------------------ canary
     async def deploy_config(self, raw: bytes, probes: int = 10, max_error_rate: float = 0.1) -> dict:
+        with self.drill():
+            return await self._deploy_config(raw, probes, max_error_rate)
+
+    async def _deploy_config(self, raw: bytes, probes: int, max_error_rate: float) -> dict:
         timeline = []
         report = vaccinate(raw)
         timeline.extend({"stage": s.stage, "ok": s.ok, "detail": s.detail} for s in report.stages)

@@ -1,0 +1,15 @@
+{
+  "student_name_ar": "اسم الطالب",
+  "student_name_en": "Student Name",
+  "student_id": "",
+  "university_ar": "اسم الجامعة",
+  "university_en": "University Name",
+  "college_ar": "كلية تقنية المعلومات",
+  "department_ar": "قسم الأمن السيبراني",
+  "supervisor_ar": "د. اسم المشرف",
+  "supervisor_en": "Dr. Supervisor Name",
+  "project_title_ar": "AEGIS: معمارية أمنية صفرية الثقة متعددة مزوّدي المحتوى",
+  "project_title_en": "AEGIS: Zero-Trust Multi-CDN Security Architecture",
+  "year": "2027",
+  "splash_seconds": 20
+}

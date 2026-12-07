@@ -3,7 +3,7 @@ const V = self.AegisVerify;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
-function h(tag, attrs = {}, ...kids) {
+export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === undefined || v === null || v === false) continue;
@@ -14,41 +14,57 @@ function h(tag, attrs = {}, ...kids) {
   for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) el.append(k.nodeType ? k : String(k));
   return el;
 }
-const badge = (cls, text, icon) => h("span", { class: `badge ${cls}` }, icon ? `${icon} ` : "", text);
-const ok = (t = "verified") => badge("good", t, "✓");
-const bad = (t) => badge("crit", t, "✕");
-const fmt = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? "–" : Number(n).toFixed(d));
-const time = (ts) => new Date(ts * 1000).toLocaleTimeString();
+export const badge = (cls, text, icon) => h("span", { class: `badge ${cls}` }, icon ? `${icon} ` : "", text);
+export const ok = (t = "verified") => badge("good", t, "✓");
+export const bad = (t) => badge("crit", t, "✕");
+export const fmt = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? "–" : Number(n).toFixed(d));
+export const time = (ts) => new Date(ts * 1000).toLocaleTimeString();
 
-async function api(path, opts = {}) {
-  const r = await fetch(path, opts);
+export async function api(path, opts = {}) {
+  const r = await fetch(path, { credentials: "same-origin", ...opts });
+  if (r.status === 401 && !path.startsWith("/auth/login")) { location.replace("/login"); throw new Error("session expired"); }
   const ct = r.headers.get("content-type") || "";
   const data = ct.includes("json") ? await r.json() : await r.text();
   if (!r.ok && r.status !== 502 && r.status !== 404) throw new Error(`${r.status} ${JSON.stringify(data).slice(0, 200)}`);
   return data;
 }
-const post = (p, body, raw = false) => api(p, {
+export const post = (p, body, raw = false) => api(p, {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
 });
-async function busy(btn, fn) {
+export function toast(text, kind = "info", ms = 6000) {
+  const box = document.getElementById("toasts");
+  if (!box) return;
+  const el = h("div", { class: `toast ${kind}` }, text);
+  box.prepend(el);
+  setTimeout(() => el.classList.add("out"), ms);
+  setTimeout(() => el.remove(), ms + 400);
+  while (box.children.length > 5) box.lastChild.remove();
+}
+export async function busy(btn, fn) {
   btn.disabled = true;
-  try { return await fn(); } catch (e) { alert(e.message); } finally { btn.disabled = false; }
+  try { return await fn(); } catch (e) { toast(e.message, "crit"); } finally { btn.disabled = false; }
 }
 
 let TRUST = null;
 async function trust() { if (!TRUST) TRUST = await api("/aegis/keys"); return TRUST; }
 
-/* ------------------------------------------------------------------ tabs */
-$$("#tabs button").forEach((b) => b.addEventListener("click", () => {
+/* ------------------------------------------------------------------ navigation */
+export function show(v) {
+  const b = $(`#tabs button[data-view="${v}"]`) || $('#tabs button[data-view="overview"]');
+  v = b.dataset.view;
   $$("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
-  $$("section.view").forEach((s) => s.classList.toggle("active", s.id === `view-${b.dataset.view}`));
-  const v = b.dataset.view;
+  $$("section.view").forEach((s) => s.classList.toggle("active", s.id === `view-${v}`));
+  $("#view-title").textContent = b.querySelector("span").textContent;
+  if (location.hash !== `#${v}`) history.replaceState(null, "", `#${v}`);
   if (v === "log") loadLog();
   if (v === "bft") loadBft();
   if (v === "console") $("#preview").src = "/c/index.html";
-}));
+  document.dispatchEvent(new CustomEvent("aegis:view", { detail: v }));
+}
+$$("#tabs button").forEach((b) => b.addEventListener("click", () => show(b.dataset.view)));
+window.addEventListener("hashchange", () => show(location.hash.slice(1)));
 
 /* ------------------------------------------------------------------ overview */
 const TAMPER = ["none", "body", "inject_script", "header", "strip_signature", "swap_path", "replay", "forged_key", "unknown_key"];
@@ -106,7 +122,16 @@ function pct(arr, p) { if (!arr.length) return null; const s = [...arr].sort((a,
 function renderTiles(events, status) {
   const okE = events.filter((e) => e.ok), fo = events.filter((e) => e.failover), fc = events.filter((e) => !e.ok);
   const lat = events.map((e) => e.total_ms), ver = okE.map((e) => e.verify_ms);
-  const tiles = [
+  const ar = document.documentElement.lang === "ar";
+  const tiles = ar ? [
+    ["الطلبات", events.length, "آخر 300 طلب"],
+    ["موثّقة", okE.length, "قُدّمت بعد التحقق"],
+    ["تحويل لمزوّد آخر", fo.length, "خدمها مزوّد بديل"],
+    ["رفض آمن", fc.length, "502 - لم يُعرض شيء غير موثّق"],
+    ["وسيط الزمن", `${fmt(pct(lat, .5), 2)} ms`, `P95 ${fmt(pct(lat, .95), 2)} ms`],
+    ["وسيط التحقق", `${fmt(pct(ver, .5), 3)} ms`, "تجزئة + Ed25519"],
+    ["مدخلات السجل", status.log.size, status.log.integrity_ok ? "السلامة سليمة" : "خلل في السلامة!"],
+  ] : [
     ["Requests", events.length, "last 300 window"],
     ["Verified", okE.length, "served after verification"],
     ["Failovers", fo.length, "served by another edge"],
@@ -211,13 +236,14 @@ async function refresh() {
 }
 setInterval(refresh, 2000);
 refresh();
+document.addEventListener("aegis:lang", refresh);
 
 $("#btn-traffic").addEventListener("click", (ev) => busy(ev.target, async () => {
   for (let i = 0; i < 20; i++) await fetch(i % 4 === 3 ? "/api/time" : "/fetch");
   refresh();
 }));
 $("#btn-reset").addEventListener("click", (ev) => busy(ev.target, async () => { await post("/aegis/lab/reset"); refresh(); }));
-$("#btn-publish").addEventListener("click", (ev) => busy(ev.target, async () => { const r = await post("/aegis/lab/origin/publish-next"); alert(`Published index.html version ${r.version} (edge caches purged)`); refresh(); }));
+$("#btn-publish").addEventListener("click", (ev) => busy(ev.target, async () => { const r = await post("/aegis/lab/origin/publish-next"); toast(`Published index.html version ${r.version} (edge caches purged)`, "good"); refresh(); }));
 
 /* ------------------------------------------------------------------ console */
 function mapSignedPath(p) {
@@ -327,9 +353,14 @@ async function loadLog() {
   STH = await api("/aegis/log/sth");
   $("#sth").replaceChildren(...["tree_size", "root_hash", "timestamp", "log_id", "signature", "public_key"].flatMap((k) => [h("dt", {}, k), h("dd", {}, k === "timestamp" ? `${STH[k]} (${new Date(STH[k] * 1000).toLocaleString()})` : String(STH[k]))]));
   const log = await api("/aegis/log?limit=30");
-  $("#log-body").replaceChildren(...log.entries.reverse().map((e) => h("tr", {}, h("td", {}, e.index), h("td", {}, time(e.entry.ts)),
-    h("td", {}, e.entry.decision === "accepted" ? ok("accepted") : bad("rejected")), h("td", { class: "mono" }, e.entry.reason),
-    h("td", {}, e.entry.edge), h("td", { class: "mono" }, e.entry.path), h("td", { class: "mono" }, e.leaf_hash.slice(0, 16) + "…"))));
+  $("#log-body").replaceChildren(...log.entries.reverse().map((e) => {
+    const x = e.entry, audit = x.type === "audit";
+    const what = audit ? [x.event, x.tool, x.action, x.incident].filter(Boolean).join(" · ") : x.reason;
+    return h("tr", {}, h("td", {}, e.index), h("td", {}, time(x.ts)),
+      h("td", {}, audit ? badge("info", `audit: ${x.user}`) : x.decision === "accepted" ? ok("accepted") : bad("rejected")),
+      h("td", { class: "mono" }, what || "–"), h("td", {}, audit ? (x.edge || (x.args && x.args.edge) || "–") : x.edge),
+      h("td", { class: "mono" }, audit ? (x.ip || "–") : x.path), h("td", { class: "mono" }, e.leaf_hash.slice(0, 16) + "…"));
+  }));
   if (STH.tree_size) $("#proof-i").max = STH.tree_size - 1;
 }
 $("#btn-sth").addEventListener("click", loadLog);

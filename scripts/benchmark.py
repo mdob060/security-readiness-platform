@@ -23,7 +23,9 @@ sys.path.insert(0, str(ROOT))
 
 async def remote(url: str, n: int) -> tuple[dict, dict]:
     import httpx
-    async with httpx.AsyncClient(base_url=url, timeout=600) as c:
+    tok_file = ROOT / "keys" / "admin_token"
+    headers = {"x-aegis-admin-token": tok_file.read_text().strip()} if tok_file.exists() else {}
+    async with httpx.AsyncClient(base_url=url, timeout=600, headers=headers) as c:
         sc = (await c.post("/aegis/lab/scenarios")).json()
         bm = (await c.post("/aegis/lab/benchmark", params={"n": n})).json()
     return sc, bm

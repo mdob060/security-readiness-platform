@@ -98,11 +98,13 @@ async def test_transparency_log_proofs(client):
     for _ in range(5):
         await client.get("/fetch")
     sth = (await client.get("/aegis/log/sth")).json()
+    n = sth["tree_size"]
+    assert n >= 6  # login audit entry + 5 verifications
     p = (await client.get("/aegis/log/proof/3")).json()
-    assert p["tree_size"] == sth["tree_size"] == 5
-    assert verify_inclusion(3, 5, b64d(p["leaf_hash"]), [b64d(x) for x in p["audit_path"]], b64d(sth["root_hash"]))
+    assert p["tree_size"] == n
+    assert verify_inclusion(3, n, b64d(p["leaf_hash"]), [b64d(x) for x in p["audit_path"]], b64d(sth["root_hash"]))
     c = (await client.get("/aegis/log/consistency?first=2")).json()
-    assert c["second"] == 5
+    assert c["second"] == n
 
 
 async def test_scenario_suite_all_pass(topo):

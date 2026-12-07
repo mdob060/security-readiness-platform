@@ -10,5 +10,8 @@ def topo():
 
 @pytest.fixture
 async def client(topo):
-    async with topo.client() as c:
+    c = await topo.login()
+    try:
         yield c
+    finally:
+        await c.aclose()

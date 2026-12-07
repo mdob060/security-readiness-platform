@@ -67,6 +67,12 @@ class CircuitBreaker:
         self.consecutive_failures += 1
         self._open(self.security_cooldown, reason)
 
+    def quarantine(self, duration: float, reason: str) -> None:
+        """Operator/agent containment: take the edge out of rotation for ``duration``.
+        Like any open breaker this is an availability decision only - verification
+        still runs on every response, and a quarantined edge is still the last resort."""
+        self._open(duration, reason)
+
     def reset(self) -> None:
         self.state = CLOSED
         self.consecutive_failures = 0

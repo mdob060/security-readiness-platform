@@ -147,6 +147,7 @@ class Gateway:
         self.events: deque[dict] = deque(maxlen=300)
         self.anomaly = AnomalyDetector()
         self.monitor_verdicts: dict[str, str] = {}
+        self.drill = 0  # >0 while the lab injects attacks on purpose (agent ignores those events)
 
     # ------------------------------------------------------------------ helpers
     def edge(self, name: str) -> Edge:
@@ -320,6 +321,7 @@ class Gateway:
             if a.outcome == ACCEPTED:
                 out.log_index = a.log_index
         summary = out.summary()
+        summary["drill"] = self.drill > 0
         self.events.appendleft(summary)
         self.anomaly.record(Sample(
             ts=time.time(), path=out.path, edge=out.edge or "none", latency_ms=out.total_ms,

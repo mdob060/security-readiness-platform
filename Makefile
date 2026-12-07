@@ -39,7 +39,10 @@ logs:            ## follow service logs
 	$(COMPOSE) logs -f --tail=100
 
 scenarios:       ## run the committee scenarios against the running lab
-	curl -s -X POST http://127.0.0.1:8080/aegis/lab/scenarios | $(PY) -m json.tool
+	curl -s -X POST -H "x-aegis-admin-token: $$(cat keys/admin_token)" http://127.0.0.1:8080/aegis/lab/scenarios | $(PY) -m json.tool
+
+users:           ## list dashboard users (add: python scripts/manage_users.py add NAME --role viewer)
+	$(BIN)/python scripts/manage_users.py list
 
 bench:           ## measured benchmark against the running lab, saved in results/
 	$(BIN)/python scripts/benchmark.py -n 200

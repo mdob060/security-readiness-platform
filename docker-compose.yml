@@ -87,9 +87,17 @@ services:
       AEGIS_LAB_MODE: "true"
       AEGIS_EDGE_TIMEOUT: "2.0"
       AEGIS_HEDGE_MS: "0"
+      AEGIS_USERS: /data/users.json
+      AEGIS_INITIAL_PASSWORD_FILE: /data/initial_admin_password.txt
+      AEGIS_BRANDING: /config/branding.json
+      # AI agent: observe | assist (default: acts on low-risk itself, asks you for high-risk) | autonomous
+      AEGIS_AGENT_AUTONOMY: ${AEGIS_AGENT_AUTONOMY:-assist}
+      # optional: put ANTHROPIC_API_KEY=... in .env to give the agent a Claude brain
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:
       - ./keys/public:/keys/public:ro
       - ./keys/audit:/keys/audit:ro
+      - ./config:/config:ro
       - ./data:/data
     ports: ["127.0.0.1:8080:8000"]
     networks: [net-a, net-b, public]

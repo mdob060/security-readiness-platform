@@ -3,14 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
+import hmac
+import io
+import json
 import logging
 import os
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
@@ -21,6 +28,9 @@ from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.merkle import TransparencyLog
 from aegis.core.settings import env_bool, env_float, env_str, parse_edges
 
+from .agent import SOCAgent
+from .auth import COOKIE, ROLES, LoginLimiter, SessionManager, UserStore
+from .branding import Branding
 from .core import Gateway, Outcome
 from .lab import LabController
 
@@ -36,6 +46,49 @@ SECURITY_HEADERS = {
 DASHBOARD_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                  "img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'; "
                  "base-uri 'none'; form-action 'none'")
+
+
+PUBLIC_EXACT = {"/welcome", "/login", "/auth/login", "/aegis/branding", "/branding/logo", "/healthz",
+                "/metrics", "/fetch", "/sw.js", "/aegis/keys", "/favicon.ico"}
+PUBLIC_PREFIXES = ("/static/", "/c/", "/api/")
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(max_length=256)
+    new_password: str = Field(max_length=256)
+
+
+class NewUser(BaseModel):
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
+    role: str = "viewer"
+    display_name: str = Field(default="", max_length=64)
+
+
+class RuntimeSettings(BaseModel):
+    edge_timeout_s: float | None = Field(default=None, ge=0.1, le=30)
+    hedge_ms: float | None = Field(default=None, ge=0, le=10000)
+    strict_freshness: bool | None = None
+    breaker_cooldown_s: float | None = Field(default=None, ge=1, le=3600)
+    security_cooldown_s: float | None = Field(default=None, ge=1, le=86400)
+
+
+class ChatMessage(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class AgentAutonomy(BaseModel):
+    level: str
+
+
+class AgentRun(BaseModel):
+    tool: str = Field(max_length=64)
+    args: dict = Field(default_factory=dict)
 
 
 class EdgeControl(BaseModel):
@@ -66,6 +119,11 @@ def create_app(
     lab_mode: bool | None = None,
     edge_timeout: float | None = None,
     hedge_ms: float | None = None,
+    users: UserStore | None = None,
+    branding_path: Path | None | str = "env",
+    agent_llm: object | None = "env",
+    agent_interval: float = 3.0,
+    agent_loop: bool = True,
 ) -> FastAPI:
     edges = edges or parse_edges(env_str("AEGIS_EDGES", "edge-a=http://edge-a:8000,edge-b=http://edge-b:8000"))
     trust = trust or TrustStore.load(Path(env_str("AEGIS_TRUST_STORE", "keys/public/trusted_keys.json")))
@@ -79,11 +137,38 @@ def create_app(
     edge_timeout = edge_timeout if edge_timeout is not None else env_float("AEGIS_EDGE_TIMEOUT", 2.0)
     hedge_ms = hedge_ms if hedge_ms is not None else env_float("AEGIS_HEDGE_MS", 0.0)
 
+    if users is None:
+        users = UserStore(Path(env_str("AEGIS_USERS", "data/users.json")))
+        first = users.ensure_admin(Path(env_str("AEGIS_INITIAL_PASSWORD_FILE", "data/initial_admin_password.txt")))
+        if first:
+            log.warning("created initial user 'admin' - password saved in data/initial_admin_password.txt")
+    if branding_path == "env":
+        branding_path = Path(env_str("AEGIS_BRANDING", "config/branding.json"))
+    branding = Branding(Path(branding_path) if branding_path else None)
+    sessions = SessionManager()
+    limiter = LoginLimiter()
+    alerts: deque[dict] = deque(maxlen=200)
+    secure_cookie = env_bool("AEGIS_SECURE_COOKIE", False)
+
     client = httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(10.0))
     tlog = TransparencyLog(Path(log_path) if log_path else None, audit_key)
     gw = Gateway(edges, trust, client, tlog, edge_timeout=edge_timeout, hedge_ms=hedge_ms,
                  strict_freshness=env_bool("AEGIS_STRICT_FRESHNESS"))
     lab = LabController(gw, client, admin_token, origin_admin_url)
+    last: dict = {"scenarios": None, "benchmark": None}
+
+    def agent_audit(entry: dict) -> None:
+        gw.log.append({"ts": int(time.time()), "type": "audit", "user": "agent", "ip": "-", **entry})
+        gw.metrics.log_size.set(gw.log.size)
+
+    def report_snapshot() -> dict:
+        return {"branding": branding.data(), "status": gw.status(), "version": __version__,
+                "scenarios": last["scenarios"], "benchmark": last["benchmark"],
+                "sth": gw.log.signed_tree_head(), "generated_at": int(time.time())}
+
+    agent = SOCAgent(gw, lab, audit=agent_audit, report=report_snapshot, lab_mode=lab_mode,
+                     llm=agent_llm, interval=agent_interval)
+    agent.report_store = last.__setitem__
 
     async def poll_monitor():
         while True:
@@ -97,9 +182,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app):
-        task = asyncio.create_task(poll_monitor()) if monitor_url else None
+        tasks = [asyncio.create_task(poll_monitor())] if monitor_url else []
+        if agent_loop:
+            tasks.append(asyncio.create_task(agent.run_forever()))
         yield
-        if task:
+        for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -107,17 +194,294 @@ def create_app(
 
     app = FastAPI(title="AEGIS Verification Gateway", version=__version__, lifespan=lifespan,
                   docs_url="/aegis/docs", openapi_url="/aegis/openapi.json")
-    app.state.gw, app.state.lab = gw, lab
+    app.state.gw, app.state.lab, app.state.users, app.state.sessions = gw, lab, users, sessions
+    app.state.last = last
+    app.state.agent = agent
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    def client_ip(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def audit(event: str, request: Request, user: str | None, **extra) -> None:
+        entry = {"ts": int(time.time()), "type": "audit", "event": event, "user": user or "-",
+                 "ip": client_ip(request), **extra}
+        gw.log.append(entry)
+        gw.metrics.log_size.set(gw.log.size)
+
+    def is_public(path: str) -> bool:
+        return path in PUBLIC_EXACT or path.startswith(PUBLIC_PREFIXES)
+
+    def same_origin(request: Request) -> bool:
+        origin = request.headers.get("origin")
+        if not origin or origin == "null":
+            return origin is None
+        return urlparse(origin).netloc == request.headers.get("host", "")
+
     @app.middleware("http")
-    async def security_headers(request: Request, call_next):
+    async def guard(request: Request, call_next):
+        path, method = request.url.path, request.method
+        request.state.user = None
+        if not is_public(path):
+            token = request.headers.get("x-aegis-admin-token")
+            if token and admin_token and hmac.compare_digest(token, admin_token):
+                request.state.user = {"username": "automation", "role": "admin", "display_name": "API token"}
+            else:
+                s = sessions.get(request.cookies.get(COOKIE))
+                if s is None:
+                    wants_html = method == "GET" and (path == "/" or "text/html" in request.headers.get("accept", ""))
+                    if wants_html:
+                        return RedirectResponse("/welcome", status_code=303)
+                    return JSONResponse({"error": "authentication required"}, status_code=401)
+                request.state.user = {"username": s.username, "role": s.role, "display_name": s.display_name}
+                if method not in ("GET", "HEAD") and not same_origin(request):
+                    return JSONResponse({"error": "cross-origin request refused"}, status_code=403)
+            if method not in ("GET", "HEAD") and request.state.user["role"] != "admin" \
+                    and path not in ("/auth/logout", "/auth/password", "/aegis/agent/chat"):
+                return JSONResponse({"error": "admin role required"}, status_code=403)
+            if method not in ("GET", "HEAD") and path.startswith(("/aegis/lab", "/aegis/config/deploy",
+                                                                  "/aegis/settings", "/aegis/users",
+                                                                  "/aegis/agent/")) \
+                    and path != "/aegis/agent/chat":
+                audit("admin_action", request, request.state.user["username"], action=f"{method} {path}")
         resp = await call_next(request)
         for k, v in SECURITY_HEADERS.items():
             resp.headers.setdefault(k, v)
-        if not request.url.path.startswith("/c/"):
+        if not path.startswith("/c/"):
             resp.headers.setdefault("content-security-policy", DASHBOARD_CSP)
         return resp
+
+    # ------------------------------------------------------------------ identity, splash & login
+    @app.get("/aegis/branding")
+    async def get_branding():
+        return branding.data()
+
+    @app.get("/branding/logo", include_in_schema=False)
+    async def logo():
+        p = branding.logo()
+        if not p:
+            raise HTTPException(404, "no logo")
+        return FileResponse(p, headers={"cache-control": "max-age=300"})
+
+    @app.get("/welcome", include_in_schema=False)
+    async def welcome():
+        return FileResponse(STATIC / "welcome.html")
+
+    @app.get("/login", include_in_schema=False)
+    async def login_page():
+        return FileResponse(STATIC / "login.html")
+
+    @app.post("/auth/login")
+    async def login(req: LoginRequest, request: Request):
+        if not same_origin(request):
+            return JSONResponse({"error": "cross-origin request refused"}, status_code=403)
+        ip, uname = client_ip(request), req.username.strip()
+        keys = (f"ip:{ip}", f"user:{uname.lower()}")
+        wait = limiter.locked_for(*keys)
+        if wait:
+            alerts.appendleft({"ts": time.time(), "severity": "warning", "kind": "auth",
+                               "title": "Login locked", "detail": f"{uname} from {ip}: locked {int(wait)} s"})
+            return JSONResponse({"error": "locked", "retry_after_s": int(wait) + 1}, status_code=429)
+        user = await asyncio.to_thread(users.authenticate, uname, req.password)
+        if not user:
+            limiter.failure(*keys)
+            audit("login_failed", request, uname)
+            alerts.appendleft({"ts": time.time(), "severity": "warning", "kind": "auth",
+                               "title": "Failed login", "detail": f"user '{uname}' from {ip}"})
+            return JSONResponse({"error": "invalid username or password"}, status_code=401)
+        limiter.success(*keys)
+        s = sessions.create(user, ip)
+        audit("login_success", request, uname)
+        resp = JSONResponse({"ok": True, "user": user})
+        resp.set_cookie(COOKIE, s.token, httponly=True, samesite="strict", secure=secure_cookie,
+                        max_age=int(sessions.absolute), path="/")
+        return resp
+
+    @app.post("/auth/logout")
+    async def logout(request: Request):
+        sessions.destroy(request.cookies.get(COOKIE))
+        audit("logout", request, request.state.user["username"])
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(COOKIE, path="/")
+        return resp
+
+    @app.get("/auth/me")
+    async def me(request: Request):
+        return request.state.user
+
+    @app.post("/auth/password")
+    async def change_password(req: PasswordChange, request: Request):
+        uname = request.state.user["username"]
+        if uname == "automation":
+            raise HTTPException(400, "API token has no password")
+        if not await asyncio.to_thread(users.authenticate, uname, req.current_password):
+            raise HTTPException(400, "current password is wrong")
+        try:
+            users.set_password(uname, req.new_password)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        audit("password_changed", request, uname)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ user management (admin)
+    @app.get("/aegis/users")
+    async def list_users(request: Request):
+        if request.state.user["role"] != "admin":
+            raise HTTPException(403, "admin role required")
+        return {"users": users.public(), "sessions": sessions.active(), "roles": ROLES}
+
+    @app.post("/aegis/users")
+    async def create_user(req: NewUser):
+        try:
+            users.add(req.username.strip(), req.password, req.role, display_name=req.display_name.strip())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"ok": True}
+
+    @app.delete("/aegis/users/{username}")
+    async def delete_user(username: str, request: Request):
+        if username == request.state.user["username"]:
+            raise HTTPException(400, "you cannot delete yourself")
+        try:
+            users.delete(username)
+        except KeyError:
+            raise HTTPException(404, "no such user") from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        sessions.destroy_user(username)
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ runtime settings, alerts, exports
+    @app.get("/aegis/settings")
+    async def get_settings():
+        b = gw.edges[0].breaker
+        return {"edge_timeout_s": gw.edge_timeout, "hedge_ms": gw.hedge_s * 1000,
+                "strict_freshness": gw.strict, "breaker_cooldown_s": b.cooldown,
+                "security_cooldown_s": b.security_cooldown, "lab_mode": lab_mode}
+
+    @app.post("/aegis/settings")
+    async def set_settings(req: RuntimeSettings):
+        if req.edge_timeout_s is not None:
+            gw.edge_timeout = req.edge_timeout_s
+        if req.hedge_ms is not None:
+            gw.hedge_s = req.hedge_ms / 1000
+        if req.strict_freshness is not None:
+            gw.strict = req.strict_freshness
+        for e in gw.edges:
+            if req.breaker_cooldown_s is not None:
+                e.breaker.cooldown = req.breaker_cooldown_s
+            if req.security_cooldown_s is not None:
+                e.breaker.security_cooldown = req.security_cooldown_s
+        return await get_settings()
+
+    @app.get("/aegis/alerts")
+    async def get_alerts(since: float = 0, limit: int = 50):
+        out = [a for a in alerts if a["ts"] > since]
+        for ev in gw.events:
+            if ev["ts"] <= since:
+                break
+            if ev.get("drill"):
+                continue  # deliberate lab attacks are shown in the scenarios view, not as alerts
+            for a in ev["attempts"]:
+                if a["outcome"] == "rejected":
+                    out.append({"ts": ev["ts"], "severity": "critical", "kind": "integrity",
+                                "title": f"Forged content rejected from {a['edge']}",
+                                "detail": f"{ev['path']}: {a['reason']}"})
+            if not ev["ok"]:
+                out.append({"ts": ev["ts"], "severity": "critical", "kind": "availability",
+                            "title": "Fail-closed (502)", "detail": f"{ev['path']}: no verified response"})
+        out.sort(key=lambda a: -a["ts"])
+        return out[: max(1, min(limit, 200))]
+
+    @app.get("/aegis/report")
+    async def report_data():
+        r = report_snapshot()
+        st = agent.state()
+        r["agent"] = {"autonomy": st["autonomy"], "brain": st["brain"], "incidents": st["incidents"],
+                      "actions": st["actions"][:30]}
+        return r
+
+    @app.get("/report", include_in_schema=False)
+    async def report_page():
+        return FileResponse(STATIC / "report.html")
+
+    @app.get("/aegis/export/{what}")
+    async def export(what: str):
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        if what == "log.jsonl":
+            body = "\n".join(json.dumps(e, ensure_ascii=False) for e in gw.log.entries(0, gw.log.size))
+            return Response(body, media_type="application/x-ndjson",
+                            headers={"content-disposition": f'attachment; filename="aegis-log-{stamp}.jsonl"'})
+        if what == "scenarios.csv":
+            sc = app.state.last["scenarios"]
+            if not sc:
+                raise HTTPException(404, "run the scenarios first")
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(["#", "scenario", "scenario_ar", "expected_ok", "expected_edge", "expected_reason",
+                        "observed_ok", "observed_edge", "reasons", "total_ms", "passed"])
+            for i, x in enumerate(sc["scenarios"], 1):
+                e, o = x["expected"], x["observed"]
+                w.writerow([i, x["title"], x["title_ar"], e["ok"], e["edge"], e["reason"], o["ok"], o["edge"],
+                            ";".join(o["reasons"]), o["total_ms"], x["passed"]])
+            return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                            headers={"content-disposition": f'attachment; filename="aegis-scenarios-{stamp}.csv"'})
+        if what == "benchmark.json":
+            bm = app.state.last["benchmark"]
+            if not bm:
+                raise HTTPException(404, "run the benchmark first")
+            return JSONResponse(bm, headers={"content-disposition": f'attachment; filename="aegis-benchmark-{stamp}.json"'})
+        raise HTTPException(404, "unknown export")
+
+    # ------------------------------------------------------------------ AI SOC agent
+    @app.get("/aegis/agent")
+    async def agent_state():
+        return agent.state()
+
+    @app.get("/aegis/agent/chat")
+    async def agent_history(request: Request):
+        return {"messages": agent.history(request.state.user["username"]), "brain": agent.brain}
+
+    @app.post("/aegis/agent/chat")
+    async def agent_chat(req: ChatMessage, request: Request):
+        u = request.state.user
+        return await agent.chat(req.message, user=u["username"], role=u["role"])
+
+    @app.delete("/aegis/agent/chat")
+    async def agent_clear(request: Request):
+        agent.clear_chat(request.state.user["username"])
+        return {"ok": True}
+
+    @app.post("/aegis/agent/approve/{pid}")
+    async def agent_approve(pid: str, request: Request):
+        try:
+            return await agent.approve(pid, request.state.user["username"])
+        except KeyError:
+            raise HTTPException(404, "no such pending approval") from None
+
+    @app.post("/aegis/agent/reject/{pid}")
+    async def agent_reject(pid: str, request: Request):
+        try:
+            return agent.reject(pid, request.state.user["username"])
+        except KeyError:
+            raise HTTPException(404, "no such pending approval") from None
+
+    @app.post("/aegis/agent/autonomy")
+    async def agent_autonomy(req: AgentAutonomy, request: Request):
+        try:
+            agent.set_autonomy(req.level, request.state.user["username"])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"autonomy": agent.autonomy}
+
+    @app.post("/aegis/agent/run")
+    async def agent_run(req: AgentRun, request: Request):
+        return await agent.execute(req.tool, req.args, actor=f"admin:{request.state.user['username']}",
+                                   reason="run from dashboard")
+
+    @app.post("/aegis/agent/tick")
+    async def agent_tick():
+        await agent.tick()
+        return {"ok": True}
 
     def require_lab():
         if not lab_mode:
@@ -212,9 +576,9 @@ def create_app(
         return gw.trust.as_dict()
 
     @app.get("/aegis/status")
-    async def status():
+    async def status(request: Request):
         return {**gw.status(), "version": __version__, "lab_mode": lab_mode,
-                "monitor": bool(monitor_url)}
+                "monitor": bool(monitor_url), "user": request.state.user}
 
     @app.get("/aegis/events")
     async def events(limit: int = 50):
@@ -309,12 +673,14 @@ def create_app(
     @app.post("/aegis/lab/scenarios")
     async def lab_scenarios():
         require_lab()
-        return await lab.run_scenarios()
+        last["scenarios"] = await lab.run_scenarios()
+        return last["scenarios"]
 
     @app.post("/aegis/lab/benchmark")
     async def lab_benchmark(n: int = 50):
         require_lab()
-        return await lab.benchmark(n)
+        last["benchmark"] = await lab.benchmark(n)
+        return last["benchmark"]
 
     @app.post("/aegis/config/deploy")
     async def deploy_config(request: Request):
