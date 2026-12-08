@@ -1,16 +1,17 @@
 import pytest
 
-from tests.topology import build_topology
+from tests.topology import lab
 
 
 @pytest.fixture
-def topo():
-    return build_topology(edge_timeout=0.3)
+async def L(tmp_path):
+    async with lab(tmp_path, n=3, background=False) as x:
+        yield x
 
 
 @pytest.fixture
-async def client(topo):
-    c = await topo.login()
+async def admin(L):
+    c = await L.login()
     try:
         yield c
     finally:

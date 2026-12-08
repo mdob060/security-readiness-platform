@@ -1,0 +1,724 @@
+"""API: SOC operations - overview, events, incidents, scanner, WAF, firewall, cluster, CDN, agent, reports."""
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+
+from aegis.core.config_vaccine import PRESETS
+from aegis.db.models import (
+    AgentAction,
+    Asset,
+    Event,
+    Finding,
+    FirewallRule,
+    Incident,
+    IpBlock,
+    Network,
+    Organization,
+    ProtectedApp,
+    Scan,
+    Setting,
+    VirtualPatch,
+)
+from aegis.platform.deps import Principal, principal
+from aegis.platform.intel import ATTACK, CHECKS, describe
+
+router = APIRouter(prefix="/api")
+
+
+def P(request: Request):
+    return request.app.state
+
+
+def _scoped(q, col, p: Principal):
+    return q if p.org_id is None else q.where(col == p.org_id)
+
+
+def ev_dict(e: Event) -> dict:
+    return {"id": e.id, "ts": e.ts, "org_id": e.org_id, "kind": e.kind, "severity": e.severity, "gateway": e.gateway,
+            "source_ip": e.source_ip, "app": e.app, "path": e.path, "rule": e.rule, "attack": e.attack,
+            "attack_name": ATTACK.get(e.attack, ""), "message": e.message, "data": e.data}
+
+
+# ---------------------------------------------------------------------------- overview & events
+@router.get("/overview")
+async def overview(request: Request, p: Principal = Depends(principal)):
+    st = P(request)
+    data = await st.platform.overview(p.org_id)
+    data["traffic"] = await st.platform.traffic_series(p.org_id, minutes=30, bucket=30)
+    data["cdn"] = {"enabled": st.cdn.enabled,
+                   "edges": [{"name": e["name"], "state": e["breaker"]["state"], "bft": e.get("monitor_verdict")}
+                             for e in st.cdn.status().get("edges", [])]}
+    return data
+
+
+@router.get("/traffic")
+async def traffic(request: Request, minutes: int = 60, bucket: int = 60, p: Principal = Depends(principal)):
+    return {"series": await P(request).platform.traffic_series(p.org_id, max(5, min(minutes, 1440)),
+                                                                max(5, min(bucket, 3600)))}
+
+
+@router.get("/events")
+async def events(request: Request, kind: str = "", severity: str = "", limit: int = 100, before: int = 0,
+                 q: str = "", p: Principal = Depends(principal)):
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        query = _scoped(select(Event), Event.org_id, p)
+        if kind:
+            query = query.where(Event.kind == kind)
+        if severity:
+            query = query.where(Event.severity == severity)
+        if before:
+            query = query.where(Event.id < before)
+        if q:
+            like = f"%{q[:60]}%"
+            query = query.where(Event.message.like(like) | Event.source_ip.like(like) | Event.path.like(like))
+        rows = (await s.execute(query.order_by(Event.id.desc()).limit(max(1, min(limit, 500))))).scalars().all()
+    return {"events": [ev_dict(e) for e in rows]}
+
+
+@router.get("/events/stream")
+async def stream(request: Request, p: Principal = Depends(principal)):
+    """Server-Sent Events: live security events (works across all gateways - reads the shared DB)."""
+    node = request.app.state.node
+
+    async def gen():
+        async with node.db.sessions() as s:
+            last = await s.scalar(select(func.max(Event.id))) or 0
+        yield "retry: 3000\n\n"
+        while not await request.is_disconnected():
+            async with node.db.sessions() as s:
+                rows = (await s.execute(_scoped(select(Event).where(Event.id > last), Event.org_id, p)
+                                        .order_by(Event.id).limit(100))).scalars().all()
+                if not rows:
+                    newest = await s.scalar(select(func.max(Event.id))) or last
+                    last = max(last, newest)
+            for e in rows:
+                last = max(last, e.id)
+                yield f"id: {e.id}\nevent: security\ndata: {json.dumps(ev_dict(e), default=str)}\n\n"
+            yield ": ping\n\n"
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"cache-control": "no-store", "x-accel-buffering": "no"})
+
+
+@router.get("/incidents")
+async def incidents(request: Request, status: str = "", p: Principal = Depends(principal)):
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        q = _scoped(select(Incident), Incident.org_id, p)
+        if status:
+            q = q.where(Incident.status == status)
+        rows = (await s.execute(q.order_by(Incident.updated_at.desc()).limit(100))).scalars().all()
+    return {"incidents": [{"id": i.id, "org_id": i.org_id, "kind": i.kind, "title": i.title, "severity": i.severity,
+                           "status": i.status, "attack": i.attack, "attack_name": ATTACK.get(i.attack, ""),
+                           "opened_at": i.opened_at, "updated_at": i.updated_at, "closed_at": i.closed_at,
+                           "timeline": i.timeline} for i in rows]}
+
+
+@router.post("/incidents/{iid}/resolve")
+async def resolve_incident(iid: int, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    res = await P(request).agent.t_resolve(p.ctx(), incident_id=iid)
+    if res.get("error"):
+        raise HTTPException(404, res["error"])
+    await request.app.state.node.audit(p.username, "incident_resolve", incident=iid)
+    return res
+
+
+# ---------------------------------------------------------------------------- scanner
+class ScanBody(BaseModel):
+    target_type: str = Field(pattern="^(app|asset)$")
+    target_id: int
+    route: str = Field(default="gateway", pattern="^(gateway|direct)$")
+
+
+def scan_dict(sc: Scan, lines: bool = False) -> dict:
+    d = {"id": sc.id, "org_id": sc.org_id, "target_type": sc.target_type, "target_id": sc.target_id,
+         "target_label": sc.target_label, "route": sc.route, "status": sc.status, "started_at": sc.started_at,
+         "finished_at": sc.finished_at, "score": sc.score, "probes": sc.probes, "requested_by": sc.requested_by,
+         "summary": sc.summary}
+    if lines:
+        d["lines"] = sc.lines
+    return d
+
+
+def finding_dict(f: Finding) -> dict:
+    meta = describe(f.check)
+    return {"id": f.id, "org_id": f.org_id, "scan_id": f.scan_id, "target_type": f.target_type,
+            "target_id": f.target_id, "check": f.check, "title": f.title, "title_ar": meta.get("title_ar", f.title),
+            "severity": f.severity, "cvss": f.cvss, "cwe": f.cwe, "attack": f.attack,
+            "attack_name": ATTACK.get(f.attack, ""), "endpoint": f.endpoint, "param": f.param,
+            "evidence": f.evidence, "fix": f.fix, "fix_ar": meta.get("fix_ar", ""), "status": f.status,
+            "patch_id": f.patch_id, "created_at": f.created_at}
+
+
+@router.post("/scans")
+async def start_scan(body: ScanBody, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    st = P(request)
+    async with st.node.db.sessions() as s:
+        obj = await s.get(ProtectedApp if body.target_type == "app" else Asset, body.target_id)
+    if obj is None or (p.org_id is not None and obj.org_id != p.org_id):
+        raise HTTPException(404, "target not found in your organization")
+    running = await _running_scans(st, obj.org_id)
+    if running >= 3:
+        raise HTTPException(429, "3 scans already running for this organization")
+    sid = await st.platform.start_scan(obj.org_id, body.target_type, body.target_id, body.route, p.username)
+    return {"scan_id": sid}
+
+
+async def _running_scans(st, org_id: int) -> int:
+    async with st.node.db.sessions() as s:
+        return await s.scalar(select(func.count(Scan.id)).where(Scan.org_id == org_id,
+                                                                 Scan.status.in_(("queued", "running"))))
+
+
+@router.get("/scans")
+async def list_scans(request: Request, p: Principal = Depends(principal)):
+    async with request.app.state.node.db.sessions() as s:
+        rows = (await s.execute(_scoped(select(Scan), Scan.org_id, p).order_by(Scan.id.desc()).limit(60))).scalars()
+        return {"scans": [scan_dict(x) for x in rows.all()]}
+
+
+@router.get("/scans/{sid}")
+async def get_scan(sid: int, request: Request, p: Principal = Depends(principal)):
+    async with request.app.state.node.db.sessions() as s:
+        sc = await s.get(Scan, sid)
+        if sc is None or (p.org_id is not None and sc.org_id != p.org_id):
+            raise HTTPException(404, "not found")
+        found = (await s.execute(select(Finding).where(Finding.target_type == sc.target_type,
+                                                       Finding.target_id == sc.target_id)
+                                 .order_by(Finding.cvss.desc()))).scalars().all()
+    return {**scan_dict(sc, lines=True), "findings": [finding_dict(f) for f in found]}
+
+
+@router.get("/findings")
+async def findings(request: Request, status: str = "", p: Principal = Depends(principal)):
+    async with request.app.state.node.db.sessions() as s:
+        q = _scoped(select(Finding), Finding.org_id, p)
+        if status:
+            q = q.where(Finding.status == status)
+        rows = (await s.execute(q.order_by(Finding.cvss.desc(), Finding.id.desc()).limit(500))).scalars().all()
+    return {"findings": [finding_dict(f) for f in rows], "catalog": {k: describe(k) for k in CHECKS}}
+
+
+class FixBody(BaseModel):
+    finding_ids: list[int] = Field(default_factory=list, max_length=200)
+    scan_id: int | None = None
+    verify: bool = True
+
+
+@router.post("/findings/autofix")
+async def autofix(body: FixBody, request: Request, p: Principal = Depends(principal)):
+    """Strix-style auto-patching: virtual patch every open finding, then re-scan through the gateway."""
+    p.need("analyst")
+    st = P(request)
+    async with st.node.db.sessions() as s:
+        q = _scoped(select(Finding.id), Finding.org_id, p).where(Finding.status == "open")
+        if body.finding_ids:
+            q = q.where(Finding.id.in_(body.finding_ids))
+        if body.scan_id:
+            sc = await s.get(Scan, body.scan_id)
+            if sc is None or (p.org_id is not None and sc.org_id != p.org_id):
+                raise HTTPException(404, "scan not found")
+            q = q.where(Finding.target_type == sc.target_type, Finding.target_id == sc.target_id)
+        ids = list((await s.execute(q)).scalars().all())
+    if not ids:
+        return {"patched": 0, "verified": 0, "patches": [], "rescans": []}
+    return await st.platform.autofix(ids, p.username, verify=body.verify)
+
+
+class StatusBody(BaseModel):
+    status: str = Field(pattern="^(open|accepted|fixed)$")
+
+
+@router.post("/findings/{fid}/status")
+async def finding_status(fid: int, body: StatusBody, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            f = await s.get(Finding, fid)
+            if f is None or (p.org_id is not None and f.org_id != p.org_id):
+                raise HTTPException(404, "not found")
+            f.status = body.status
+    await node.audit(p.username, "finding_status", finding=fid, status=body.status)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------- WAF
+@router.get("/waf")
+async def waf_state(request: Request, p: Principal = Depends(principal)):
+    from aegis.platform.waf import SIGNATURES
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        patches = (await s.execute(_scoped(select(VirtualPatch), VirtualPatch.org_id, p)
+                                   .order_by(VirtualPatch.id.desc()))).scalars().all()
+        blocks = (await s.execute(select(IpBlock).order_by(IpBlock.id.desc()))).scalars().all()
+        orgs = (await s.execute(_scoped(select(Organization), Organization.id, p))).scalars().all()
+        apps = {a.id: a.name for a in (await s.execute(select(ProtectedApp))).scalars().all()}
+        day = time.time() - 86400
+        hits = dict((await s.execute(_scoped(select(Event.rule, func.count(Event.id)).where(
+            Event.kind == "waf", Event.ts > day), Event.org_id, p).group_by(Event.rule))).all())
+    blocks = [b for b in blocks if p.org_id is None or b.org_id in (None, p.org_id)]
+    return {
+        "orgs": [{"id": o.id, "slug": o.slug, "name": o.name, "waf_mode": o.waf_mode} for o in orgs],
+        "signatures": [{"id": x.id, "category": x.category, "severity": x.severity, "attack": x.attack,
+                        "attack_name": ATTACK.get(x.attack, ""), "where": list(x.where),
+                        "hits_24h": hits.get(x.id, 0)} for x in SIGNATURES],
+        "patches": [{"id": v.id, "org_id": v.org_id, "app": apps.get(v.app_id, ""), "kind": v.kind, "path": v.path,
+                     "param": v.param, "description": v.description, "enabled": v.enabled,
+                     "hits_24h": hits.get(f"vpatch-{v.id}", 0), "created_by": v.created_by, "created_at": v.created_at}
+                    for v in patches],
+        "blocks": [{"id": b.id, "org_id": b.org_id, "cidr": b.cidr, "reason": b.reason, "expires_at": b.expires_at,
+                    "created_by": b.created_by, "created_at": b.created_at} for b in blocks],
+    }
+
+
+class PatchToggle(BaseModel):
+    enabled: bool
+
+
+@router.patch("/waf/patches/{vid}")
+async def toggle_patch(vid: int, body: PatchToggle, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            v = await s.get(VirtualPatch, vid)
+            if v is None or (p.org_id is not None and v.org_id != p.org_id):
+                raise HTTPException(404, "not found")
+            v.enabled = body.enabled
+            f = await s.get(Finding, v.finding_id) if v.finding_id else None
+            if f is not None and not body.enabled and f.status in ("patched", "mitigated"):
+                f.status = "open"
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "virtual_patch_toggle", patch=vid, enabled=body.enabled)
+    return {"ok": True}
+
+
+class BlockBody(BaseModel):
+    cidr: str = Field(max_length=60)
+    minutes: int | None = Field(default=60, ge=1, le=525600)
+    reason: str = Field(default="", max_length=300)
+
+
+@router.post("/waf/blocks")
+async def add_block(body: BlockBody, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    try:
+        net = ipaddress.ip_network(body.cidr, strict=False)
+    except ValueError as exc:
+        raise HTTPException(400, "invalid IP/CIDR") from exc
+    node = request.app.state.node
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            s.add(IpBlock(org_id=p.org_id, cidr=str(net), reason=body.reason or "manual",
+                          expires_at=time.time() + body.minutes * 60 if body.minutes else None, created_by=p.username))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "ip_block", cidr=str(net))
+    return {"ok": True}
+
+
+@router.delete("/waf/blocks/{bid}")
+async def del_block(bid: int, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            b = await s.get(IpBlock, bid)
+            if b is None or (p.org_id is not None and b.org_id != p.org_id):
+                raise HTTPException(404, "not found")
+            await s.delete(b)
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "ip_unblock", block=bid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------- zero-trust firewall policy
+@router.get("/firewall")
+async def firewall(request: Request, p: Principal = Depends(principal)):
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        rules = (await s.execute(_scoped(select(FirewallRule), FirewallRule.org_id, p)
+                                 .order_by(FirewallRule.id.desc()))).scalars().all()
+    return {"rules": [{"id": r.id, "org_id": r.org_id, "network_id": r.network_id, "asset_id": r.asset_id,
+                       "action": r.action, "proto": r.proto, "port": r.port, "src": r.src, "dst": r.dst,
+                       "reason": r.reason, "created_by": r.created_by, "created_at": r.created_at} for r in rules]}
+
+
+@router.get("/firewall/nftables", response_class=Response)
+async def nftables(request: Request, p: Principal = Depends(principal)):
+    """Export the zero-trust micro-segmentation policy as an nftables ruleset."""
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        orgs = (await s.execute(_scoped(select(Organization), Organization.id, p))).scalars().all()
+        out = ["#!/usr/sbin/nft -f", "# AEGIS zero-trust micro-segmentation policy",
+               f"# generated {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())} - review before applying", ""]
+        for o in orgs:
+            nets = (await s.execute(select(Network).where(Network.org_id == o.id))).scalars().all()
+            rules = (await s.execute(select(FirewallRule).where(FirewallRule.org_id == o.id))).scalars().all()
+            assets = {a.id: a for a in (await s.execute(select(Asset).where(Asset.org_id == o.id))).scalars().all()}
+            table = "aegis_" + o.slug.replace("-", "_")
+            out += [f"table inet {table} {{", "  chain forward {",
+                    "    type filter hook forward priority 0; policy accept;",
+                    "    ct state established,related accept"]
+            for n in nets:
+                if n.trust_level == 0:
+                    restricted = [x.cidr for x in nets if x.trust_level >= 3]
+                    for cidr in restricted:
+                        out.append(f"    ip saddr {n.cidr} ip daddr {cidr} drop  # untrusted {n.name} -> {cidr}")
+            for r in rules:
+                dst = r.dst
+                if r.asset_id in assets:
+                    dst = assets[r.asset_id].host
+                daddr = f"ip daddr {dst} " if _is_ip(dst) else ""
+                src = f"ip saddr {r.src} " if r.src not in ("any", "") else ""
+                port = f"{r.proto} dport {r.port} " if r.port else ""
+                out.append(f"    {src}{daddr}{port}{r.action}  # {r.reason}" + ("" if daddr or not dst else f" (host {dst})"))
+            out += ["  }", "}", ""]
+    return Response("\n".join(out), media_type="text/plain",
+                    headers={"content-disposition": "attachment; filename=aegis-policy.nft"})
+
+
+def _is_ip(v: str) -> bool:
+    try:
+        ipaddress.ip_network(v, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+# ---------------------------------------------------------------------------- cluster
+@router.get("/cluster")
+async def cluster(request: Request, p: Principal = Depends(principal)):
+    data = await request.app.state.node.cluster()
+    data["entry_point"] = request.app.state.node.cfg.lb_url or None
+    return data
+
+
+@router.get("/cluster/ping", include_in_schema=False)
+async def ping(request: Request):
+    node = request.app.state.node
+    if node.chaos:
+        raise HTTPException(503, "failure drill")
+    return {"node": node.name, "leader": node.is_leader, "ts": time.time()}
+
+
+class ChaosBody(BaseModel):
+    fail: bool
+
+
+@router.post("/cluster/{name}/chaos")
+async def chaos(name: str, body: ChaosBody, request: Request, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    node = request.app.state.node
+    if not node.cfg.lab_mode:
+        raise HTTPException(403, "failure drills are available in lab mode only")
+    if not await node.set_chaos(name, body.fail):
+        raise HTTPException(404, "unknown gateway")
+    await node.audit(p.username, "gateway_drill", node=name, fail=body.fail)
+    await node.emit("cluster", f"failure drill: {name} {'FAILED by operator' if body.fail else 'restored'}",
+                    severity="medium" if body.fail else "info", data={"node": name, "drill": True})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------- zero-trust multi-CDN
+def _cdn(request: Request):
+    cdn = request.app.state.cdn
+    if not cdn.enabled:
+        raise HTTPException(503, "CDN plane not configured")
+    return cdn
+
+
+@router.get("/cdn")
+async def cdn_status(request: Request, p: Principal = Depends(principal)):
+    return request.app.state.cdn.status()
+
+
+@router.get("/cdn/consensus")
+async def cdn_consensus(request: Request, p: Principal = Depends(principal)):
+    return request.app.state.cdn.consensus or {}
+
+
+@router.post("/cdn/probe")
+async def cdn_probe(request: Request, path: str = "/content/index.html", p: Principal = Depends(principal)):
+    cdn = _cdn(request)
+    out = await cdn.fetch(path)
+    return out.summary()
+
+
+class EdgeControl(BaseModel):
+    edge: str
+    offline: bool | None = None
+    blackhole: bool | None = None
+    latency_ms: int | None = Field(default=None, ge=0, le=20000)
+    tamper: str | None = None
+
+
+@router.post("/cdn/edge")
+async def cdn_edge(body: EdgeControl, request: Request, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    cdn = _cdn(request)
+    if not request.app.state.node.cfg.lab_mode:
+        raise HTTPException(403, "lab mode only")
+    modes = body.model_dump(exclude_none=True, exclude={"edge"})
+    res = await cdn.lab.set_edge(body.edge, **modes)
+    await request.app.state.node.audit(p.username, "edge_control", edge=body.edge, **modes)
+    return res
+
+
+@router.post("/cdn/reset")
+async def cdn_reset(request: Request, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    return await _cdn(request).lab.reset()
+
+
+@router.post("/cdn/release/{edge}")
+async def cdn_release(edge: str, request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    res = await request.app.state.agent.execute("release_edge", {"edge": edge}, p.ctx(), reason="console")
+    return res
+
+
+@router.post("/cdn/scenarios")
+async def cdn_scenarios(request: Request, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    cdn = _cdn(request)
+    res = await cdn.lab.run_scenarios()
+    await cdn.flush()
+    await _store(request, "cdn:scenarios", res)
+    return res
+
+
+@router.post("/cdn/benchmark")
+async def cdn_benchmark(request: Request, n: int = 30, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    cdn = _cdn(request)
+    res = await cdn.lab.benchmark(n)
+    await _store(request, "cdn:benchmark", res)
+    return res
+
+
+class CanaryBody(BaseModel):
+    preset: str | None = None
+    raw: str | None = Field(default=None, max_length=200_000)
+
+
+@router.post("/cdn/canary")
+async def cdn_canary(body: CanaryBody, request: Request, p: Principal = Depends(principal)):
+    """Config Vaccine + canary deployment with automatic rollback."""
+    p.need("superadmin")
+    cdn = _cdn(request)
+    if body.preset:
+        if body.preset not in PRESETS:
+            raise HTTPException(400, "unknown preset")
+        raw = json.dumps(PRESETS[body.preset]).encode()
+    elif body.raw:
+        raw = body.raw.encode()
+    else:
+        raise HTTPException(400, "preset or raw config required")
+    res = await cdn.lab.deploy_config(raw)
+    await request.app.state.node.audit(p.username, "canary_deploy", preset=body.preset, deployed=res["deployed"],
+                                       rolled_back=res["rolled_back"])
+    await _store(request, "cdn:canary", res)
+    return res
+
+
+@router.get("/cdn/presets")
+async def cdn_presets(p: Principal = Depends(principal)):
+    return {"presets": {k: v for k, v in PRESETS.items()}}
+
+
+async def _store(request: Request, key: str, value: dict) -> None:
+    node = request.app.state.node
+    value = json.loads(json.dumps(value, default=str))
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, key)
+            if row:
+                row.value = value
+            else:
+                s.add(Setting(key=key, value=value))
+
+
+async def _load(request: Request, key: str) -> dict | None:
+    async with request.app.state.node.db.sessions() as s:
+        row = await s.get(Setting, key)
+    return row.value if row else None
+
+
+# ---------------------------------------------------------------------------- transparency log
+@router.get("/log")
+async def log_entries(request: Request, limit: int = 50, p: Principal = Depends(principal)):
+    log = request.app.state.node.log
+    sth = await log.signed_tree_head()
+    entries = await log.entries(limit=max(1, min(limit, 200)))
+    if p.org_id is not None:
+        entries = [e for e in entries if e["entry"].get("org_id") in (None, p.org_id)]
+    return {"sth": sth, "entries": entries}
+
+
+@router.get("/log/proof/{index}")
+async def log_proof(index: int, request: Request, p: Principal = Depends(principal)):
+    log = request.app.state.node.log
+    await log.sync()
+    if not 0 <= index < log.size:
+        raise HTTPException(404, "no such entry")
+    return await log.proof(index)
+
+
+@router.post("/log/verify")
+async def log_verify(request: Request, p: Principal = Depends(principal)):
+    res = await request.app.state.node.log.verify()
+    await request.app.state.node.audit(p.username, "log_verify", ok=res["ok"], size=res["size"])
+    return res
+
+
+# ---------------------------------------------------------------------------- agent
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+@router.get("/agent")
+async def agent_state(request: Request, p: Principal = Depends(principal)):
+    return await request.app.state.agent.state(p.ctx())
+
+
+@router.get("/agent/chat")
+async def agent_history(request: Request, p: Principal = Depends(principal)):
+    return {"messages": await request.app.state.agent.history(p.user.id if p.user else 0)}
+
+
+@router.post("/agent/chat")
+async def agent_chat(body: ChatBody, request: Request, p: Principal = Depends(principal)):
+    return await request.app.state.agent.chat(body.message, p.user.id if p.user else 0, p.ctx())
+
+
+@router.delete("/agent/chat")
+async def agent_clear(request: Request, p: Principal = Depends(principal)):
+    await request.app.state.agent.clear(p.user.id if p.user else 0)
+    return {"ok": True}
+
+
+@router.post("/agent/actions/{aid}/{decision}")
+async def agent_decide(aid: int, decision: str, request: Request, p: Principal = Depends(principal)):
+    if decision not in ("approve", "reject"):
+        raise HTTPException(400, "approve or reject")
+    res = await request.app.state.agent.decide(aid, decision == "approve", p.ctx())
+    if res.get("status") == "denied":
+        raise HTTPException(403, res["error"])
+    return res
+
+
+class AutonomyBody(BaseModel):
+    level: str
+
+
+@router.post("/agent/autonomy")
+async def agent_autonomy(body: AutonomyBody, request: Request, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    try:
+        await request.app.state.agent.set_autonomy(body.level, p.ctx())
+    except ValueError as exc:
+        raise HTTPException(400, "level must be observe, assist or autonomous") from exc
+    return {"ok": True}
+
+
+@router.post("/agent/tick")
+async def agent_tick(request: Request, p: Principal = Depends(principal)):
+    p.need("analyst")
+    await request.app.state.agent.tick()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------- experiments
+@router.post("/experiments/run")
+async def run_experiments(request: Request, n: int = 30, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    if not request.app.state.node.cfg.lab_mode:
+        raise HTTPException(403, "lab mode only")
+    return await request.app.state.platform.run_experiments_bg(p.username, n=n)
+
+
+@router.get("/experiments")
+async def experiments(request: Request, p: Principal = Depends(principal)):
+    run = request.app.state.platform.experiments
+    live = None
+    if run is not None and run.running:
+        live = {"running": True, "lines": run.lines[-200:], "results": run.results,
+                "started": run.started}
+    return {"live": live, "last": await _load(request, "experiments:last")}
+
+
+# ---------------------------------------------------------------------------- report & audit
+@router.get("/report")
+async def report(request: Request, p: Principal = Depends(principal)):
+    st = request.app.state
+    node = st.node
+    async with node.db.sessions() as s:
+        fnd = (await s.execute(_scoped(select(Finding), Finding.org_id, p).order_by(Finding.cvss.desc()))).scalars().all()
+        incs = (await s.execute(_scoped(select(Incident), Incident.org_id, p)
+                                .order_by(Incident.opened_at.desc()).limit(30))).scalars().all()
+        scans = (await s.execute(_scoped(select(Scan), Scan.org_id, p).order_by(Scan.id.desc()).limit(20))).scalars().all()
+        acts = (await s.execute(select(AgentAction).order_by(AgentAction.id.desc()).limit(30))).scalars().all()
+        orgs = (await s.execute(_scoped(select(Organization), Organization.id, p))).scalars().all()
+    return {
+        "generated_at": time.time(), "generated_by": p.username, "node": node.name,
+        "branding": st.branding.data(), "scope": [o.name for o in orgs],
+        "overview": await st.platform.overview(p.org_id),
+        "findings": [finding_dict(f) for f in fnd],
+        "incidents": [{"id": i.id, "title": i.title, "severity": i.severity, "status": i.status, "attack": i.attack,
+                       "opened_at": i.opened_at, "steps": len(i.timeline or [])} for i in incs],
+        "scans": [scan_dict(x) for x in scans],
+        "agent_actions": [{"ts": a.ts, "tool": a.tool, "status": a.status, "actor": a.actor, "risk": a.risk}
+                          for a in acts if p.org_id is None or a.org_id == p.org_id],
+        "experiments": await _load(request, "experiments:last"),
+        "cdn": {"scenarios": await _load(request, "cdn:scenarios"), "benchmark": await _load(request, "cdn:benchmark"),
+                "canary": await _load(request, "cdn:canary")},
+        "sth": await node.log.signed_tree_head(),
+    }
+
+
+@router.get("/audit")
+async def audit(request: Request, limit: int = 100, p: Principal = Depends(principal)):
+    p.need("org_admin")
+    entries = await request.app.state.node.log.entries(limit=max(1, min(limit, 300)))
+    entries = [e for e in entries if e["entry"].get("type") == "audit"]
+    if p.org_id is not None:
+        entries = [e for e in entries if e["entry"].get("org_id") in (None, p.org_id)]
+    return {"entries": entries}
+
+
+@router.get("/system")
+async def system(request: Request, p: Principal = Depends(principal)):
+    import platform as pf
+    import sys
+
+    from aegis import __version__
+    node = request.app.state.node
+    return {"version": __version__, "node": node.name, "python": sys.version.split()[0], "platform": pf.platform(),
+            "database": "postgresql" if not node.db.is_sqlite else "sqlite", "lab_mode": node.cfg.lab_mode,
+            "agent_brain": request.app.state.agent.brain, "cdn": request.app.state.cdn.enabled,
+            "uptime_s": int(time.time() - node.started), "leader": node.is_leader,
+            "attack_techniques": ATTACK}
+
+
+@router.get("/networks/{nid}/map")
+async def network_map(nid: int, request: Request, p: Principal = Depends(principal)):
+    async with request.app.state.node.db.sessions() as s:
+        n = await s.get(Network, nid)
+        if n is None or (p.org_id is not None and n.org_id != p.org_id):
+            raise HTTPException(404, "not found")
+        assets = (await s.execute(select(Asset).where(Asset.network_id == nid))).scalars().all()
+    return {"network": {"id": n.id, "name": n.name, "cidr": n.cidr},
+            "assets": [{"id": a.id, "name": a.name, "host": a.host, "risk": a.risk} for a in assets]}

@@ -1,28 +1,27 @@
-# سيناريو العرض أمام اللجنة (≈ 12 دقيقة)
+# Live demo script for the defense (~15 minutes)
 
-> قبل العرض بيوم: `make test` و `make up`، ثم `python scripts/benchmark.py -n 200` واحفظ مجلد `results/`.
-> خذ Snapshot من VMware. لا تحدّث Kali يوم العرض.
+**Before the session:** run `docker compose up -d`, open Firefox at 127.0.0.1:8080, and in a second tab open HAProxy at 127.0.0.1:8404.
+Keep a terminal open in the project folder. Run the experiments once in advance so the numbers are ready.
 
-| الوقت | الخطوة | ما يُقال / ما يظهر |
-|---|---|---|
-| 0:00 | افتح `http://127.0.0.1:8080/` | المخطط: Browser → Gateway → Edge A/B → Origin. "المزوّد لا يملك مفتاح التوقيع." |
-| 1:00 | Terminal: `curl -i http://127.0.0.1:8080/fetch` | أظهر `X-AEGIS-Verified: true` و `X-AEGIS-Edge: edge-a` و `Signature-Input` (متطلب 14.2) |
-| 2:00 | Request console → GET /fetch | "البوابة تحققت، ثم المتصفح تحقق **مستقلاً** بـ WebCrypto." افتح *Signature base* |
-| 3:00 | Overview → edge-a → Tamper mode = `inject_script` → *Send 20 requests* | edge-a يتحول للأحمر، الطلبات تُخدم من edge-b، والـ breaker يُفتح (متطلب 14.3) |
-| 4:00 | اختر `forged_key` ثم `swap_path` | "حتى لو وقّع المزوّد بمفتاحه، أو قدّم صفحة موقّعة أخرى، يُرفض." |
-| 5:00 | Reset → edge-a `offline` | الخدمة مستمرة عبر edge-b (متطلب 14.4) |
-| 6:00 | edge-a offline + edge-b `body` | **502** ولا يظهر أي محتوى غير موثق (متطلب 14.5) |
-| 7:00 | Committee demo → *Run all scenarios* | 15/15 PASS مع أسباب الرفض |
-| 8:00 | Benchmark (n=100) أو افتح `results/report-*.md` | المتوسط والوسيط و P95 و n والبيئة: أرقام مُقاسة فقط (متطلب 14.6) |
-| 9:00 | Transparency log → Verify STH → proof #N | "كل قرار مسجّل، والمتصفح يتحقق من البرهان بنفسه." |
-| 10:00 | BFT monitor (ضع edge-a على tamper) | 5 أصوات صادقة تصدر شهادة "tampered" رغم وجود عقدتين بيزنطيتين |
-| 10:45 | Config Vaccine → `oversized_feature_file` ثم `canary_breaker` → Deploy | الأول يُرفض قبل الوصول لأي مزوّد، والثاني يفشل في الـ canary ويُسترجع تلقائياً |
-| 11:30 | AI advisory → Analyse | "استشاري فقط، بلا سلطة قرار." |
-| 12:00 | افتح `docs/ROADMAP.md` و `docs/THREAT_MODEL.md` | ما هو منفذ وما هو مستقبلي، والحدود بوضوح (متطلب 14.7) |
+| # | Time | What you show | What you say |
+|---|---|---|---|
+| 1 | 1 min | **The welcome screen** (20 s) → login | "AEGIS protects organizations and their networks, without trusting the CDN provider and without relying on a single gateway." |
+| 2 | 2 min | **The command center**: the readiness index, the HAProxy → gw-1/gw-2/gw-3 path, attacks, ATT&CK | "Three gateways. gw-1 is active and the other two are standbys. Everything is live." |
+| 3 | 2 min | **Organizations → Networks**: the bank and the hospital, their networks and trust levels | "Each organization is fully isolated. The bank's analyst can't see the hospital's data." |
+| 4 | 3 min | **Vulnerability scan**: target "Internet Banking Portal" → start the scan → the live terminal → 14 vulnerabilities, score 0 | "The scanner works like an attacker: it found SQLi, XSS, command injection, default credentials, and a leaked .env file." |
+| 5 | 1 min | **Automatic fix for everything** → score 100 → open `/p/demo-bank/portal/products?id=1' OR '1'='1` → 403 | "Each vulnerability gets a virtual patch on all three gateways in about a second, and the platform re-scans to prove it. The permanent fix in the code appears next to each vulnerability." |
+| 6 | 2 min | **Gateway cluster** → stop gw-1 (or `docker stop aegis-gw-1` in the terminal) → watch HAProxy stats → gw-2 serves and becomes leader, the term goes up | "Detection takes ~2 s, and HAProxy retries the request on the next gateway. Sessions live in PostgreSQL, so I stay logged in. The fencing term prevents split-brain." Then restore gw-1. |
+| 7 | 1 min | **Zero-Trust CDN** → tamper with edge-a (body) → verified fetch → served by edge-b with `digest_mismatch` | "A single changed byte is detected through the SHA-256 digest and the Ed25519 signature." |
+| 8 | 1 min | **AI agent**: «ما حالة البوابات؟» then «من يهاجمنا الآن؟» + the action log (IP block by the playbook) | "The agent watches around the clock, and sensitive actions need human approval." |
+| 9 | 1 min | **Transparency log** → verify integrity → inclusion proof | "No one can edit the log without detection, not even an administrator." |
+| 10 | 1 min | **Experiments** → the section 8 metrics table (10/10) → **Reports** → print PDF | "These numbers are measured on the live system, not assumed." |
 
-## أسئلة متوقعة
-* **ماذا لو سُرق مفتاح الأصل؟** يصبح التوقيع صالحاً للمهاجم. الحل: `rotate_keys.py revoke --kid …`، والبوابة تعيد تحميل ملف الثقة فوراً. للإنتاج: HSM.
-* **لماذا لا يكفي TLS؟** TLS يحمي القناة حتى نقطة الإنهاء، والـ CDN نفسه نقطة إنهاء. التوقيع يحمي المحتوى عبر كل الوسطاء.
-* **هل 7 عقد كافية؟** العدد وحده لا يكفي. نحدد N ≥ 3f+1، والعضوية المعروفة، والتوقيعات، والـ equivocation، و no_quorum. الاستقلال الفيزيائي غير مثبت في المختبر.
-* **أثر الأداء؟** يظهر في التقرير: وسيط زمن التحقق وفرق الوسيط مقارنة بمسار بلا تحقق، على جهازك.
-* **ماذا عن التخزين المؤقت؟** المحتوى الثابت يبقى قابلاً للتخزين المؤقت (التوقيع صالح لمدة TTL)، والديناميكي مربوط بـ nonce.
+**If you get a question:** open the **Defense preparation** page, which has answers to all 13 questions in section 9, each linked to the live proof.
+
+### Quick attack commands from Kali (optional)
+```bash
+curl -i "http://127.0.0.1:8080/p/demo-bank/portal/search?q=<script>alert(1)</script>"
+curl -i "http://127.0.0.1:8080/p/demo-bank/portal/download?file=../../etc/passwd"
+for i in $(seq 1 12); do curl -s -o /dev/null "http://127.0.0.1:8080/p/demo-bank/portal/products?id=1'"; done
+# then: Threats page, Incidents page, and the agent's action log (it blocks your IP for 30 minutes; you can lift the block from the WAF page)
+```

@@ -1,55 +1,74 @@
-# تجهيز Kali Linux داخل VMware
+# Installing and running AEGIS on Kali Linux (VMware)
 
-> خذ **Snapshot** قبل أي تحديث كبير. لا تخلط مستودعات Debian مع Kali.
+> Take a VMware **snapshot** before any major update. Recommended VM: 4 GB RAM (6 GB is more comfortable), 2+ CPUs, 25 GB free disk.
 
-## 1. التحقق والتحديث
+## 1. Prerequisites (once)
 ```bash
-cat /etc/os-release
-cat /etc/apt/sources.list.d/kali.sources   # (or /etc/apt/sources.list on older images)
 sudo apt update
-sudo apt full-upgrade        # راجع قائمة الحزم المحذوفة قبل الموافقة
-```
-
-## 2. الأدوات
-```bash
-sudo apt install -y git curl wget jq ca-certificates gnupg python3 python3-venv python3-pip \
-  python3-dev build-essential docker.io docker-compose nmap tcpdump tshark wireshark-common openssl
-```
-لا تثبّت `kali-linux-everything`.
-
-## 3. Docker
-```bash
+sudo apt install -y docker.io docker-compose python3 python3-venv python3-pip curl jq unzip haproxy
 sudo systemctl enable --now docker
-sudo docker version
-docker-compose version || docker compose version
+sudo usermod -aG docker $USER      # then log out and back in (or use sudo with docker commands)
+docker version && docker compose version     # Compose v2 is required (the "docker compose" command)
 ```
-مجموعة `docker` تمنح صلاحيات قريبة من root. استخدم `sudo` أو قرّر عن وعي إضافة المستخدم للمجموعة.
-
-## 4. تشغيل AEGIS
+If `docker compose` is missing (only the old `docker-compose` exists):
 ```bash
+sudo apt install -y docker-compose-plugin || sudo apt install -y docker-compose-v2
+```
+
+## 2. Run (the Docker method: HAProxy + 3 gateways + PostgreSQL)
+```bash
+unzip aegis-kali-full.zip
 cd aegis
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-pytest -q                                   # 73 passed
-python scripts/generate_keys.py
-LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) sudo -E docker compose up --build -d
-#   Compose v1:  LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) sudo -E docker-compose up --build -d
-curl -i http://127.0.0.1:8080/fetch         # X-AEGIS-Verified: true
+python3 scripts/generate_keys.py           # signing keys + .env (database password and admin token)
+docker compose up --build -d               # the first build takes 2–5 minutes
+docker compose ps                          # all should be Up / healthy
+cat data/initial_admin_password.txt        # the admin password (appears after the first start)
 ```
-بدون Docker: `python scripts/run_local.py`.
+Open Firefox at **http://127.0.0.1:8080**. A 20-second splash screen plays, then the login page. Sign in as `admin` with the password from the file.
+Change the password right away from the **"My account"** page, and you can enable two-factor authentication (TOTP) from there too.
 
-## 5. أدوات الفحص (على مختبرك فقط)
-```bash
-nmap -sV -p 8080 127.0.0.1                  # only the gateway should be exposed
-sudo tcpdump -i any -A port 8080            # observe headers (local lab)
-# OWASP ZAP: point the baseline scan at http://127.0.0.1:8080/ (with AEGIS_LAB_MODE=false)
-```
+Useful URLs:
 
-## 6. مشاكل شائعة
-| المشكلة | الحل |
+| URL | What it is |
 |---|---|
-| `permission denied` على `keys/private` داخل الحاوية | شغّل مع `LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)` (و `sudo -E` للحفاظ على المتغيرات) |
-| `AEGIS_ADMIN_TOKEN` مطلوب | شغّل `python scripts/generate_keys.py` من جذر المشروع (يكتب `.env`) |
-| المنفذ 8080 مستخدم | غيّر `127.0.0.1:8080:8000` في `docker-compose.yml`، أو `run_local.py --port 8081` |
-| رفض `rollback` بعد إعادة تشغيل الأصل | تأكد من وجود volume `./data/origin`، فإصدارات المحتوى يجب أن تبقى متزايدة |
-| الـ SW لا يعمل | Service Workers تتطلب `localhost` أو HTTPS، و Ed25519 في WebCrypto يتطلب متصفحاً حديثاً (Chromium 137+ / Firefox 129+) |
+| http://127.0.0.1:8080 | The console (through HAProxy) |
+| http://127.0.0.1:8404 | Live HAProxy stats: shows gw-1/2/3 and the state of each |
+| http://127.0.0.1:8080/api/docs | API documentation (Swagger) |
+| http://127.0.0.1:8080/p/demo-bank/portal/ | Demo bank application (protected by the gateways) |
+
+Or with `make`: `make up`, `make password`, `make logs`, `make down`, `make drill`, `make restore`, `make bench`.
+
+## 3. Real failover test
+```bash
+docker stop aegis-gw-1        # a real crash of the primary gateway
+# the console keeps working: the top bar shows the serving gateway is now gw-2
+docker stop aegis-gw-2        # now gw-3 serves
+docker start aegis-gw-1 aegis-gw-2   # gw-1 takes back the lead after 3 healthy heartbeats
+```
+Or from the console: **Gateway cluster → Stop**, which is a safe drill that doesn't require stopping the container.
+
+## 4. Running without Docker (alternative)
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+python3 scripts/run_local.py      # uses SQLite + HAProxy if installed (or a built-in balancer)
+```
+
+## 5. Optional
+* **A real AI brain for the agent:** put `ANTHROPIC_API_KEY=...` in `.env` and then run `docker compose up -d`. Without it, the agent runs on an offline Arabic/English rules engine.
+* **Prometheus + Grafana:** `docker compose --profile monitoring up -d` (ports 9090 and 3000).
+* **Your university details:** edit `config/branding.json` (university name, supervisor, logo), then run `docker compose restart gw-1 gw-2 gw-3`.
+  For the university logo, put `logo.png` (or `logo.svg`) in the `config/` folder and it will appear automatically on the welcome screen and in the reports.
+
+## 6. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `run "python3 scripts/generate_keys.py" first` | You didn't generate the keys. Run the command, then `up` again. |
+| `permission denied ... docker.sock` | Use `sudo docker compose ...` or join the docker group (step 1). |
+| `toomanyrequests` from Docker Hub | Wait a little, or run `docker login`. |
+| `port is already allocated` (8080) | Another program is using the port. Stop it, or change `127.0.0.1:8080:8080` in docker-compose.yml. |
+| The password file doesn't appear | `docker compose logs gw-1 \| grep "initial superadmin"` |
+| You forgot the password or locked yourself out with MFA | `docker compose exec gw-1 python scripts/manage_users.py passwd admin` (or `mfa-off admin`) |
+| PermissionError on `data/` or `keys/` | Run `export LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)` before `up` (the Makefile does this for you). |
+| Wipe all data and start over | `docker compose down -v && rm -f data/initial_admin_password.txt` |

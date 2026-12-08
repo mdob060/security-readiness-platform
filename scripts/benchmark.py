@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Measure AEGIS and save reproducible evidence under results/.
+"""Run the 10 experiments (section 7) and export the metrics table (section 8) to results/.
 
-  python scripts/benchmark.py --url http://127.0.0.1:8080 -n 200
-  python scripts/benchmark.py --inprocess -n 200        # no servers needed
+    python3 scripts/benchmark.py                  # against the running platform (http://127.0.0.1:8080)
+    python3 scripts/benchmark.py --inprocess      # no servers: the whole lab inside this process
+    python3 scripts/benchmark.py -n 50 --url http://127.0.0.1:8080
 
-Writes results/benchmark-<timestamp>.json, results/scenarios-<timestamp>.json
-and a Markdown summary. Report mean, median, P95, n and environment - never a
-single headline number.
+Writes results/experiments-<time>.json and results/report-<time>.md (paste the table into the thesis).
 """
 from __future__ import annotations
 
@@ -14,79 +13,89 @@ import argparse
 import asyncio
 import json
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-
-async def remote(url: str, n: int) -> tuple[dict, dict]:
-    import httpx
-    tok_file = ROOT / "keys" / "admin_token"
-    headers = {"x-aegis-admin-token": tok_file.read_text().strip()} if tok_file.exists() else {}
-    async with httpx.AsyncClient(base_url=url, timeout=600, headers=headers) as c:
-        sc = (await c.post("/aegis/lab/scenarios")).json()
-        bm = (await c.post("/aegis/lab/benchmark", params={"n": n})).json()
-    return sc, bm
-
-
-async def inprocess(n: int) -> tuple[dict, dict]:
-    from tests.topology import build_topology
-    topo = build_topology(edge_timeout=0.5)
-    sc = await topo.lab.run_scenarios()
-    bm = await topo.lab.benchmark(n)
-    return sc, bm
-
-
-def markdown(sc: dict, bm: dict) -> str:
-    env = bm["environment"]
-    lines = ["# AEGIS measured results", "",
-             f"- Generated: {env['timestamp']}  |  Python {env['python']}  |  {env['platform']}",
-             f"- Requests per scenario: n = {bm['n_per_scenario']}", "",
-             f"## Committee scenarios: {sc['passed']}/{sc['total']} passed", "",
-             "| Scenario | Expected | Observed | Pass |", "|---|---|---|---|"]
-    for s in sc["scenarios"]:
-        exp = "502 fail-closed" if not s["expected"]["ok"] else f"served by {s['expected']['edge']}"
-        if s["expected"]["reason"]:
-            exp += f" (reject: {s['expected']['reason']})"
-        o = s["observed"]
-        obs = f"{o['status']} via {o['edge']}" if o["ok"] else "502"
-        if o["reasons"]:
-            obs += f" ({', '.join(o['reasons'])})"
-        lines.append(f"| {s['title']} | {exp} | {obs} | {'PASS' if s['passed'] else 'FAIL'} |")
-    lines += ["", "## Latency (ms)", "",
-              "| Scenario | n | mean | median | P95 | availability | detection / FPR | failover median |",
-              "|---|---|---|---|---|---|---|---|"]
-    for k, v in bm["scenarios"].items():
-        lat = v["latency_ms"]
-        det = v.get("detected") or v.get("false_positives") or "-"
-        fo = v.get("failover_ms", {}).get("median", "-")
-        lines.append(f"| {k} | {lat['n']} | {lat['mean']} | {lat['median']} | {lat['p95']} | {v['availability']} | {det} | {fo} |")
-    b = bm["baseline_unverified_latency_ms"]
-    lines += ["", f"Baseline (edge A, no verification): median {b['median']} ms, P95 {b['p95']} ms.",
-              f"Median verification overhead: {bm['verification_overhead_ms_median']} ms.", ""]
-    return "\n".join(lines)
+METRICS = [
+    ("gateway_failure_detection_ms", "Gateway failure detection time", "ms"),
+    ("gateway_failover_ms", "Gateway failover time", "ms"),
+    ("cdn_failover_ms_median", "CDN edge failover time (median)", "ms"),
+    ("latency_verified_ms_median", "Latency with verification (median)", "ms"),
+    ("latency_unverified_ms_median", "Latency without verification (median)", "ms"),
+    ("verification_overhead_ms", "Verification overhead", "ms"),
+    ("throughput_rps", "Throughput", "req/s"),
+    ("tamper_detection_rate", "Tamper detection rate", "%"),
+    ("invalid_signature_rejection_rate", "Invalid signature rejection rate", "%"),
+    ("false_positive_rate", "False-positive rate", "%"),
+    ("continuity_cdn_failure", "Service continuity - CDN failure", "%"),
+    ("continuity_gateway_failure", "Service continuity - gateway failure", "%"),
+    ("continuity_multi_failure", "Service continuity - multiple failures", "%"),
+    ("split_brain_rounds_single_leader", "Election rounds with a single leader", ""),
+]
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8080")
-    ap.add_argument("-n", type=int, default=100)
-    ap.add_argument("--inprocess", action="store_true")
-    ap.add_argument("--out", default=str(ROOT / "results"))
-    a = ap.parse_args()
-    sc, bm = asyncio.run(inprocess(a.n) if a.inprocess else remote(a.url, a.n))
-    out = Path(a.out)
+async def run(c, n: int) -> dict:
+    r = await c.post("/api/experiments/run", params={"n": n})
+    r.raise_for_status()
+    await asyncio.sleep(1)
+    started = time.time()
+    while True:
+        e = (await c.get("/api/experiments")).json()
+        last = e.get("last")
+        if last and last["ts"] > started - 5 and not e.get("live"):
+            return last
+        await asyncio.sleep(1)
+
+
+def fmt(v, unit):
+    if v is None:
+        return "-"
+    if unit == "%" and isinstance(v, (int, float)):
+        return f"{v * 100:.2f} %"
+    return f"{v} {unit}".strip()
+
+
+def save(report: dict) -> None:
+    out = ROOT / "results"
     out.mkdir(exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    (out / f"scenarios-{stamp}.json").write_text(json.dumps(sc, indent=2, ensure_ascii=False))
-    (out / f"benchmark-{stamp}.json").write_text(json.dumps(bm, indent=2))
-    md = markdown(sc, bm)
-    (out / f"report-{stamp}.md").write_text(md)
-    print(md)
-    print(f"[+] saved to {out}/*-{stamp}.*")
+    (out / f"experiments-{stamp}.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    lines = [f"# AEGIS experiments - {report['passed']}/{report['total']} passed", "",
+             f"n = {report['n']} per experiment, duration {report['duration_s']} s, {report['environment']}", "",
+             "| ID | Experiment | Result | Detail |", "|---|---|---|---|"]
+    lines += [f"| {r['id']} | {r['title_en']} | {'PASS' if r['passed'] else 'FAIL'} | {r['detail']} |"
+              for r in report["results"]]
+    lines += ["", "| Metric | Value |", "|---|---|"]
+    lines += [f"| {label} | {fmt(report['summary'].get(k), unit)} |" for k, label, unit in METRICS]
+    md = out / f"report-{stamp}.md"
+    md.write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    print(f"\n[+] saved {md}")
+
+
+async def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-n", type=int, default=30)
+    ap.add_argument("--url", default="http://127.0.0.1:8080")
+    ap.add_argument("--inprocess", action="store_true")
+    args = ap.parse_args()
+    import httpx
+    if args.inprocess:
+        from tests.topology import lab
+        with tempfile.TemporaryDirectory() as d:
+            async with lab(Path(d), n=3, background=True) as L:
+                c = await L.login()
+                save(await run(c, args.n))
+        return
+    tok = (ROOT / "keys/admin_token")
+    headers = {"x-aegis-admin-token": tok.read_text().strip()} if tok.exists() else {}
+    async with httpx.AsyncClient(base_url=args.url, headers=headers, timeout=60) as c:
+        save(await run(c, args.n))
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

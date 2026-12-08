@@ -39,15 +39,22 @@ Administrators can talk to it (Arabic or English) on the **AI Agent** page.
 | `ANTHROPIC_API_KEY` | – | enables the Claude brain |
 | `AEGIS_AGENT_MODEL` | `claude-opus-5-5` | Claude model id |
 
-## API
-`GET /aegis/agent` · `GET|POST|DELETE /aegis/agent/chat` · `POST /aegis/agent/approve/{id}` ·
-`POST /aegis/agent/reject/{id}` · `POST /aegis/agent/autonomy` · `POST /aegis/agent/run` · `POST /aegis/agent/tick`
+## API (v3, behind every gateway)
+`GET /api/agent` (status, autonomy, pending approvals) · `GET|POST|DELETE /api/agent/chat` ·
+`POST /api/agent/actions/{id}/{approve|reject}` · `POST /api/agent/autonomy` · `POST /api/agent/tick`
+
+All calls need a session cookie + `X-CSRF-Token`; approvals and autonomy are admin-only and tenant-scoped.
+
+## v3 playbooks
+* **Attack burst** – ≥ N WAF blocks from one IP in a short window → block the IP for 30 min on *all three gateways*
+  (shared through the database). Scanner traffic (`data.scan`) is never counted, so the platform never blocks itself.
+* **Gateway failure** – a `failover` event opens an incident with the old/new leader and the fencing term.
+* **Critical finding** – a new critical scanner finding → proposes `autofix` (high risk → approval in assist mode).
+* **CDN forgery** – quarantine the forging edge, probe, release when it verifies again.
 
 ## Demo for the committee
-1. Overview → set edge-a tamper mode `inject_script` → click "Send 20 requests".
-2. Within seconds: alert toast, the agent opens an incident, isolates edge-a, probes, and traffic is served by edge-b.
-3. AI Agent page → read the incident timeline; ask «هل هناك هجمات؟».
-4. Set edge-a back to `none`; when the quarantine ends the agent re-probes and releases it (incident → resolved).
-5. Ask «افحص الثغرات» → the agent runs the attack-simulation scan and reports the score.
-6. Ask «شغّل سيناريوهات الهجوم» → high-risk → approve → 15/15.
-7. Transparency log → the agent's actions are signed audit entries.
+1. Attack the bank portal from Kali (`docs/DEMO_SCRIPT.md`) → the agent blocks the IP; see the Incidents page.
+2. AI Agent page → ask «من يهاجمنا الآن؟» / «ما حالة البوابات؟» / «افحص الثغرات».
+3. Ask «أصلح كل الثغرات» → high-risk → approve → score 100.
+4. Cluster page → stop gw-1 → the agent reports the failover in the incident timeline.
+5. Transparency log → the agent's actions are signed audit entries.

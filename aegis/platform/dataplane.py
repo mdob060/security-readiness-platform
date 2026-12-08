@@ -1,0 +1,101 @@
+"""Data plane: /p/<org>/<app>/... -> WAF -> upstream application (reverse proxy)."""
+from __future__ import annotations
+
+import time
+from urllib.parse import parse_qsl
+
+import httpx
+from fastapi import APIRouter, Request, Response
+
+from aegis.platform.deps import client_ip
+from aegis.platform.waf import RequestView, harden_cookie, harden_response_headers
+
+router = APIRouter()
+HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization",
+       "proxy-authenticate", "content-length", "host", "content-encoding"}
+MAX_BODY = 2_000_000
+
+
+def blocked_page(reason: str, ref: str, status: int = 403) -> Response:
+    body = f"""<!doctype html><html><head><meta charset="utf-8"><title>Blocked by AEGIS</title></head>
+<body style="background:#05070d;color:#e2e8f0;font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0">
+<div style="text-align:center;border:1px solid #22d3ee55;padding:40px 56px;border-radius:16px;background:#0b1220">
+<div style="font-size:48px">&#128737;</div><h1 style="color:#22d3ee;margin:8px 0">Request blocked by AEGIS</h1>
+<p>{reason}</p><p style="color:#64748b">Reference: {ref}</p></div></body></html>"""
+    return Response(body, status_code=status, media_type="text/html",
+                    headers={"x-aegis-waf": "blocked", "x-aegis-ref": ref, "cache-control": "no-store"})
+
+
+@router.api_route("/p/{org}/{app}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+                  include_in_schema=False)
+@router.api_route("/p/{org}/{app}", methods=["GET", "POST"], include_in_schema=False)
+async def proxy(org: str, app: str, request: Request, path: str = ""):
+    node = request.app.state.node
+    t0 = time.perf_counter()
+    if node.chaos:  # simulated crash: the balancer retries on the next gateway
+        return Response("gateway unavailable (failure drill)", status_code=503, headers={"retry-after": "1"})
+    await node.refresh_cache()
+    a = node.apps.get((org, app))
+    o = node.orgs.get(org)
+    if a is None or o is None or not a.enabled:
+        return Response("unknown application", status_code=404)
+    ip = client_ip(request)
+    is_scan = request.headers.get("x-aegis-scanner") == node.scanner_token
+    body = await request.body()
+    if len(body) > MAX_BODY:
+        return blocked_page("request body too large", "size", 413)
+    args = list(parse_qsl(request.url.query, keep_blank_values=True))
+    ctype = request.headers.get("content-type", "")
+    if body and "application/x-www-form-urlencoded" in ctype:
+        args += parse_qsl(body.decode("utf-8", "replace"), keep_blank_values=True)
+    rel = "/" + path
+    mode = a.waf_mode if a.waf_mode in ("block", "monitor") else o.waf_mode
+    verdict = node.waf.inspect(RequestView(request.method, rel, args, request.headers.get("user-agent", ""), ip),
+                               mode=mode, patches=node.patches.get(a.id, []), blocks=[] if is_scan else node.blocks, org_id=o.id,
+                               rate_limit=0 if is_scan else a.rate_limit, rate_key=f"{o.id}:{a.id}")
+    if verdict.action != "allow":
+        sev = verdict.severity if verdict.action != "log" else "low"
+        await node.emit("waf", verdict.message, severity=sev, org_id=o.id, source_ip=ip, app=a.slug, path=rel,
+                        rule=verdict.rule, attack=verdict.attack,
+                        data={"action": verdict.action, "category": verdict.category, "method": request.method,
+                              "mode": mode, "scan": is_scan, "patch_id": verdict.patch_id})
+    if verdict.blocked:
+        node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+        ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
+        if verdict.action == "ratelimit":
+            return blocked_page("Too many requests - slow down.", ref, 429)
+        return blocked_page(f"{verdict.category.upper()} - {verdict.message}", ref)
+    # forward
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP and k.lower() != "cookie"
+               and not k.lower().startswith("x-aegis")}
+    if "cookie" in request.headers:
+        headers["cookie"] = request.headers["cookie"]
+    headers["x-forwarded-for"] = ip
+    headers["x-forwarded-proto"] = request.url.scheme
+    headers["x-aegis-gateway"] = node.name
+    url = a.upstream.rstrip("/") + rel + (f"?{request.url.query}" if request.url.query else "")
+    try:
+        r = await node.client.request(request.method, url, headers=headers, content=body or None, timeout=15)
+    except httpx.HTTPError as exc:
+        node.count(o.id, False, (time.perf_counter() - t0) * 1000)
+        return Response(f"upstream unavailable: {type(exc).__name__}", status_code=502)
+    out_headers = {k.lower(): v for k, v in r.headers.items() if k.lower() not in HOP and k.lower() != "set-cookie"}
+    cookies = r.headers.get_list("set-cookie")
+    if a.harden_headers:
+        out_headers = harden_response_headers(out_headers)
+        cookies = [harden_cookie(c) for c in cookies]
+    loc = out_headers.get("location")
+    if loc and loc.startswith("/") and not loc.startswith("//"):
+        out_headers["location"] = f"/p/{org}/{app}{loc}"
+    out_headers["x-aegis-gateway"] = node.name
+    out_headers["x-aegis-waf"] = "monitored" if verdict.action == "log" else "passed"
+    content = r.content
+    if "text/html" in out_headers.get("content-type", ""):  # rewrite root-relative links (like nginx sub_filter)
+        prefix = f"/p/{org}/{app}".encode()
+        for attr in (b'href="/', b"href='/", b'action="/', b"action='/", b'src="/', b"src='/"):
+            content = content.replace(attr, attr[:-1] + prefix + b"/")
+    resp = Response(content, status_code=r.status_code, headers=out_headers)
+    for c in cookies:
+        resp.headers.append("set-cookie", c)
+    node.count(o.id, False, (time.perf_counter() - t0) * 1000)
+    return resp

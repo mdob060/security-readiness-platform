@@ -1,31 +1,27 @@
-# Scope & Roadmap: ما هو منفّذ وما هو مستقبلي
+# النطاق والخطة: المُنفَّذ في الإصدار 3.0 والعمل المستقبلي
 
-| المكوّن | الحالة في هذا الإصدار (1.0) | العمل المستقبلي للإنتاج |
+| المكوّن | المُنفَّذ في 3.0 | العمل المستقبلي للإنتاج |
 |---|---|---|
-| Origin + Ed25519 | ✅ منفّذ: key ids، تدوير، إلغاء، hot reload | HSM / KMS، توقيع عن بُعد، تدوير مجدول |
-| Digest + التحقق | ✅ RFC 9530 + توقيع بأسلوب RFC 9421 (مجموعة فرعية) | تطبيق كامل لـ RFC 9421 (structured fields، تواقيع متعددة) |
-| Edge A / Edge B | ✅ محاكاة محلية بـ 9 أنماط هجوم + أعطال | ربط مزوّدين حقيقيين (Workers / Lambda@Edge) في بيئة تجريبية |
-| Failover | ✅ ترتيب، breaker، hedging، fail-closed | سياسة صحة موزعة، DNS آمن (DNSSEC) وأوزان ديناميكية |
-| Replay / downgrade | ✅ nonce تحدٍّ، expiry، anti-rollback | سجل إصدارات موقّع (manifest) لكل الموقع |
-| Service Worker | ✅ تحقق في المتصفح، retry، cache موثّق، منع downgrade | تثبيت موثوق للزيارة الأولى (preload / SRI)، تحديثات SW موقّعة |
-| E2E encryption | ✅ حقول حساسة (X25519 + AES-GCM) | مصادقة الأطراف، إدارة مفاتيح المستخدمين، forward secrecy للجلسات |
-| 7 عقد BFT | ✅ quorum certificates، equivocation، محاكاة بيزنطية | عقد في شبكات/حسابات/مناطق مختلفة، بروتوكول كامل (HotStuff)، برهان رسمي |
-| Config Vaccine | ✅ schema، fuzzing، canary، rollback | canary تدريجي بالنسب، مقاييس صحة حقيقية، شهود موافقة |
-| Merkle transparency | ✅ RFC 9162 inclusion + consistency، STH موقّع | شهود خارجيون (witnesses)، تخزين WORM، gossip |
-| AI Security Intelligence | ✅ Isolation Forest + قواعد (استشاري) | مجموعة بيانات موثقة، تقييم precision/recall، LLM لتلخيص الحوادث |
-| Database | ⏳ ملف JSONL | PostgreSQL منفصل بصلاحيات append-only + فصل إداري |
-| Monitoring | ✅ Prometheus + Grafana | تنبيهات (Alertmanager)، SLOs |
+| البوابات | ✅ 3 بوابات (gw-1 نشطة، gw-2 احتياط أول، gw-3 احتياط ثانٍ) خلف HAProxy، انتخاب قائد بعقد إيجار مع fencing term، تبديل تلقائي ~2.3 ث | بوابات في مناطق جغرافية مختلفة، Anycast / BGP، Keepalived VRRP لعنوان IP عائم |
+| قاعدة البيانات | ✅ PostgreSQL 16 مشتركة (SQLite للتطوير والاختبار) | Patroni / تكرار متزامن، نسخ احتياطي مستمر (PITR) |
+| تعدد المؤسسات | ✅ عزل كامل للبيانات، أدوار admin/analyst/viewer، شبكات وأصول لكل مؤسسة | SSO (OIDC/SAML)، فوترة وحصص |
+| WAF | ✅ تواقيع مربوطة بـ MITRE ATT&CK، وضعا monitor/block، رقع افتراضية، حظر IP مشترك | نماذج تعلّم آلي على حركة حقيقية، OWASP CRS كامل |
+| ماسح الثغرات | ✅ فحص هجومي (SQLi، XSS، حقن أوامر، مسارات، أسرار مكشوفة…) + إصلاح تلقائي + إعادة فحص للتحقق، فحص منافذ الشبكة + تصدير nftables | تكامل مع Nuclei/ZAP، فحص مُصادَق، SAST للشيفرة |
+| وكيل SOC | ✅ قواعد بالعربية والإنجليزية، playbooks، مستويات استقلالية وموافقات بشرية، Claude اختياري | تقييم دقة الوكيل، تكامل SOAR / تذاكر |
+| CDN صفر ثقة | ✅ Ed25519 + RFC 9421/9530، كشف العبث والإعادة والمفاتيح المزيفة، تبديل الحافة | مزوّدون حقيقيون (Workers / Lambda@Edge)، HSM/KMS |
+| سجل الشفافية | ✅ Merkle RFC 9162 مع براهين الإدراج والاتساق | شهود خارجيون، تخزين WORM |
+| مراقب BFT | ✅ n=7، f=2، كشف الازدواجية | عقد في حسابات/شبكات منفصلة، HotStuff كامل |
+| المراقبة | ✅ Prometheus + Grafana (profile monitoring) | Alertmanager، SLOs |
+| الاختبار | ✅ 70 اختباراً + 10 تجارب قياس + Playwright | اختبارات حِمل طويلة، Chaos Mesh |
 
-## خطة 12 أسبوعاً (مطابقة للوثيقة)
+## خطة 12 أسبوعاً
 
 | الأسابيع | المهام | الحالة |
 |---|---|---|
-| 1–2 | Kali، Docker، المتطلبات، threat model | `docs/KALI_SETUP.md`، `docs/THREAT_MODEL.md` |
-| 3–4 | Origin signing، Gateway verification، اختبارات الوحدة | ✅ |
-| 5–6 | Edge A/B، tampering/outage، failover | ✅ |
-| 7–8 | Service Worker، cache موثّق، replay/downgrade | ✅ |
-| 9–10 | BFT، Config Vaccine، إثباتات أولية | ✅ |
-| 11 | لوحة مراقبة، قياسات أداء، توثيق | ✅ لوحة + Grafana + `benchmark.py` |
-| 12 | اختبار شامل، تقرير، عرض اللجنة | `docs/DEMO_SCRIPT.md`، 15 سيناريو آلياً |
-
-ما تبقّى لك كطالب: تشغيل القياسات على جهازك وحفظها، وكتابة فصل النتائج من ملفات `results/`، ومراجعة الحدود في نموذج التهديد.
+| 1–2 | Kali، Docker، المتطلبات، نموذج التهديد | ✅ `docs/KALI_SETUP.md`، `docs/THREAT_MODEL.md` |
+| 3–4 | قاعدة البيانات، تعدد المؤسسات، المصادقة (MFA، CSRF) | ✅ |
+| 5–6 | 3 بوابات + HAProxy + انتخاب القائد والتبديل | ✅ |
+| 7–8 | WAF، الماسح، الإصلاح التلقائي، فحص الشبكات | ✅ |
+| 9–10 | وكيل SOC، CDN صفر ثقة، سجل Merkle، BFT | ✅ |
+| 11 | واجهة React، التجارب E1–E10، القياسات | ✅ |
+| 12 | اختبار شامل، تقرير، عرض اللجنة | ✅ `docs/DEMO_SCRIPT.md`، صفحة "التحضير للمناقشة" |

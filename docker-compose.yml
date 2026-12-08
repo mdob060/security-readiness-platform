@@ -1,30 +1,129 @@
-# AEGIS lab topology
-#   browser --127.0.0.1:8080--> gateway --net-a--> edge-a --net-a--> origin
-#                                       --net-b--> edge-b --net-b--> origin
-# net-a / net-b are internal (no internet, no host ports). Only the gateway is
-# published, and only on localhost. The origin alone mounts the private key.
+# AEGIS v3 - zero-trust multi-CDN + multi-tenant security platform
 #
-#   python scripts/generate_keys.py
-#   LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) docker compose up --build -d
+#   browser --127.0.0.1:8080--> HAProxy (lb) --> gw-1 (active)
+#                                             \-> gw-2 (standby 1)   all three share
+#                                              \-> gw-3 (standby 2)   PostgreSQL state
+#   each gateway --net-a--> edge-a --> origin   (signed content, verified at the gateway)
+#                --net-b--> edge-b --> origin
+#                --labnet--> vulnapp            (deliberately vulnerable demo app of the tenants)
+#
+# Only HAProxy is published, and only on localhost. net-a, net-b, backend and labnet are
+# internal networks (no internet). The origin alone mounts the private signing key.
+#
+#   python3 scripts/generate_keys.py               # keys + .env (DB password, admin token)
+#   docker compose up --build -d
+#   cat data/initial_admin_password.txt            # first login: admin / <this password>
 #   docker compose --profile monitoring up -d      # + Prometheus & Grafana
 
 x-hardening: &hardening
-  image: aegis:1.0.0
+  image: aegis:3.0.0
   user: "${LOCAL_UID:-10001}:${LOCAL_GID:-10001}"
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
-  environment: &env
-    AEGIS_ADMIN_TOKEN: ${AEGIS_ADMIN_TOKEN:?run "python scripts/generate_keys.py" first (it writes .env)}
-    AEGIS_EDGES: edge-a=http://edge-a:8000,edge-b=http://edge-b:8000
-    AEGIS_TRUST_STORE: /keys/public/trusted_keys.json
+
+x-env: &env
+  AEGIS_ADMIN_TOKEN: ${AEGIS_ADMIN_TOKEN:?run "python3 scripts/generate_keys.py" first (it writes .env)}
+  AEGIS_EDGES: edge-a=http://edge-a:8000,edge-b=http://edge-b:8000
+  AEGIS_TRUST_STORE: /keys/public/trusted_keys.json
+
+x-gateway: &gateway
+  <<: *hardening
+  command: ["python", "-m", "uvicorn", "--factory", "aegis.platform.app:app_factory", "--host", "0.0.0.0", "--port", "8000",
+            "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header"]
+  volumes:
+    - ./keys/public:/keys/public:ro
+    - ./keys/audit:/keys/audit:ro
+    - ./config:/config:ro
+    - ./data:/data
+  networks: [public, backend, net-a, net-b, labnet]
+  depends_on:
+    postgres: { condition: service_healthy }
+    edge-a: { condition: service_started }
+    edge-b: { condition: service_started }
+  stop_grace_period: 5s
+
+x-gateway-env: &gateway-env
+  <<: *env
+  AEGIS_DB_URL: postgresql+asyncpg://aegis:${AEGIS_DB_PASSWORD:?run generate_keys.py}@postgres:5432/aegis
+  AEGIS_LB_URL: http://lb:8080
+  AEGIS_AUDIT_KEY: /keys/audit/audit.pem
+  AEGIS_BRANDING: /config/branding.json
+  AEGIS_INITIAL_PASSWORD_FILE: /data/initial_admin_password.txt
+  ORIGIN_ADMIN_URL: http://origin:8000
+  MONITOR_URL: http://monitor:8000
+  AEGIS_LABAPP_URL: http://vulnapp:8000
+  AEGIS_LAB_MODE: ${AEGIS_LAB_MODE:-true}
+  AEGIS_SEED_DEMO: ${AEGIS_SEED_DEMO:-true}
+  AEGIS_HEARTBEAT_S: "1.0"
+  AEGIS_LEASE_S: "4.0"
+  AEGIS_EDGE_TIMEOUT: "2.0"
+  # optional: put ANTHROPIC_API_KEY=... in .env to give the SOC agent a Claude brain
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
 services:
+  # ------------------------------------------------------------------ entry point
+  lb:
+    image: haproxy:2.8-alpine
+    restart: unless-stopped
+    volumes: ["./deploy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    ports:
+      - "127.0.0.1:8080:8080"   # the platform
+      - "127.0.0.1:8404:8404"   # HAProxy live stats (watch gw-1 go DOWN during a drill)
+    networks: [public]
+    depends_on: [gw-1, gw-2, gw-3]
+
+  # ------------------------------------------------------------------ 3 gateway nodes
+  gw-1:
+    <<: *gateway
+    build: { context: ., dockerfile: docker/Dockerfile }
+    container_name: aegis-gw-1
+    environment:
+      <<: *gateway-env
+      AEGIS_NODE_NAME: gw-1
+      AEGIS_NODE_URL: http://gw-1:8000
+      AEGIS_NODE_PRIORITY: "1"
+      AEGIS_ZONE: zone-a
+  gw-2:
+    <<: *gateway
+    container_name: aegis-gw-2
+    environment:
+      <<: *gateway-env
+      AEGIS_NODE_NAME: gw-2
+      AEGIS_NODE_URL: http://gw-2:8000
+      AEGIS_NODE_PRIORITY: "2"
+      AEGIS_ZONE: zone-b
+  gw-3:
+    <<: *gateway
+    container_name: aegis-gw-3
+    environment:
+      <<: *gateway-env
+      AEGIS_NODE_NAME: gw-3
+      AEGIS_NODE_URL: http://gw-3:8000
+      AEGIS_NODE_PRIORITY: "3"
+      AEGIS_ZONE: zone-c
+
+  # ------------------------------------------------------------------ shared state
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aegis
+      POSTGRES_USER: aegis
+      POSTGRES_PASSWORD: ${AEGIS_DB_PASSWORD:?run generate_keys.py}
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aegis -d aegis"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # ------------------------------------------------------------------ zero-trust CDN
   origin:
     <<: *hardening
-    build: { context: ., dockerfile: docker/Dockerfile }
     command: ["python", "-m", "uvicorn", "--factory", "aegis.origin.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       <<: *env
@@ -41,9 +140,7 @@ services:
       <<: *env
       EDGE_NAME: edge-a
       ORIGIN_URL: http://origin:8000
-      EDGE_TAMPER: ${EDGE_A_TAMPER:-false}
       EDGE_TAMPER_MODE: ${EDGE_A_TAMPER_MODE:-none}
-      EDGE_OFFLINE: ${EDGE_A_OFFLINE:-false}
       HEALTH_PATH: __edge/state
     networks: [net-a]
     depends_on: [origin]
@@ -55,9 +152,7 @@ services:
       <<: *env
       EDGE_NAME: edge-b
       ORIGIN_URL: http://origin:8000
-      EDGE_TAMPER: ${EDGE_B_TAMPER:-false}
       EDGE_TAMPER_MODE: ${EDGE_B_TAMPER_MODE:-none}
-      EDGE_OFFLINE: ${EDGE_B_OFFLINE:-false}
       HEALTH_PATH: __edge/state
     networks: [net-b]
     depends_on: [origin]
@@ -75,34 +170,15 @@ services:
     networks: [net-a, net-b]
     depends_on: [edge-a, edge-b]
 
-  gateway:
+  # ------------------------------------------------------------------ tenants' demo app
+  vulnapp:
     <<: *hardening
-    command: ["python", "-m", "uvicorn", "--factory", "aegis.gateway.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["python", "-m", "uvicorn", "--factory", "aegis.labapp.app:app_factory", "--host", "0.0.0.0", "--port", "8000"]
     environment:
-      <<: *env
-      AEGIS_AUDIT_KEY: /keys/audit/audit.pem
-      AEGIS_LOG_PATH: /data/transparency.jsonl
-      ORIGIN_ADMIN_URL: http://origin:8000
-      MONITOR_URL: http://monitor:8000
-      AEGIS_LAB_MODE: "true"
-      AEGIS_EDGE_TIMEOUT: "2.0"
-      AEGIS_HEDGE_MS: "0"
-      AEGIS_USERS: /data/users.json
-      AEGIS_INITIAL_PASSWORD_FILE: /data/initial_admin_password.txt
-      AEGIS_BRANDING: /config/branding.json
-      # AI agent: observe | assist (default: acts on low-risk itself, asks you for high-risk) | autonomous
-      AEGIS_AGENT_AUTONOMY: ${AEGIS_AGENT_AUTONOMY:-assist}
-      # optional: put ANTHROPIC_API_KEY=... in .env to give the agent a Claude brain
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-    volumes:
-      - ./keys/public:/keys/public:ro
-      - ./keys/audit:/keys/audit:ro
-      - ./config:/config:ro
-      - ./data:/data
-    ports: ["127.0.0.1:8080:8000"]
-    networks: [net-a, net-b, public]
-    depends_on: [edge-a, edge-b, monitor]
+      LAB_NAME: VulnPortal
+    networks: [labnet]
 
+  # ------------------------------------------------------------------ optional observability
   prometheus:
     image: prom/prometheus:v2.55.1
     profiles: [monitoring]
@@ -122,7 +198,12 @@ services:
     ports: ["127.0.0.1:3000:3000"]
     networks: [public]
 
+volumes:
+  pgdata: {}
+
 networks:
+  public: {}
+  backend: { internal: true }
   net-a: { internal: true }
   net-b: { internal: true }
-  public: {}
+  labnet: { internal: true }

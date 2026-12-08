@@ -31,23 +31,26 @@ def main() -> None:
         print(f"[=] keys already exist in {root}/ (use --force to regenerate)")
     else:
         make_keys(root, trust_file)
-    ensure_users()
+    ensure_env()
 
 
-def ensure_users() -> None:
-    """Create data/users.json with an initial 'admin' account (first run only)."""
-    from aegis.gateway.auth import UserStore
-    data = Path(__file__).resolve().parents[1] / "data"
-    data.mkdir(exist_ok=True)
-    pw_file = data / "initial_admin_password.txt"
-    store = UserStore(data / "users.json")
-    pw = store.ensure_admin(pw_file)
-    if pw:
-        print(f"[+] dashboard login    : user 'admin'  password '{pw}'  (saved in {pw_file})")
-    elif pw_file.exists():
-        print(f"[=] dashboard users exist; initial admin password (if unchanged) is in {pw_file}")
-    else:
-        print("[=] dashboard users exist (manage them with scripts/manage_users.py)")
+def ensure_env() -> None:
+    """Make sure .env holds a PostgreSQL password and the admin token (docker compose reads it)."""
+    root = Path(__file__).resolve().parents[1]
+    env = root / ".env"
+    lines = env.read_text().splitlines() if env.exists() else []
+    keys = {ln.split("=", 1)[0] for ln in lines if "=" in ln}
+    if "AEGIS_DB_PASSWORD" not in keys:
+        lines.append(f"AEGIS_DB_PASSWORD={secrets.token_urlsafe(24)}")
+        print("[+] PostgreSQL password: generated (in .env)")
+    tok = root / "keys" / "admin_token"
+    if "AEGIS_ADMIN_TOKEN" not in keys and tok.exists():
+        lines.append(f"AEGIS_ADMIN_TOKEN={tok.read_text().strip()}")
+    env.write_text("\n".join(lines) + "\n")
+    os.chmod(env, 0o600)
+    (root / "data" / "origin").mkdir(parents=True, exist_ok=True)
+    print("[i] first login: user 'admin'; the generated password is written to data/initial_admin_password.txt"
+          " on first start")
 
 
 def make_keys(root: Path, trust_file: Path) -> None:

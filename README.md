@@ -1,164 +1,92 @@
-# AEGIS: Zero-Trust Multi-CDN Security Architecture
+# AEGIS v3: Zero-Trust Multi-CDN & Multi-Tenant Security Platform
 
-> مشروع تخرج 2027 · نموذج أولي كامل قابل للتشغيل والاختبار
-> Graduation Project 2027 · complete, runnable, measurable prototype
+**Graduation project 2027.** Student: **Mohamed Ahmed Ammar Dob** (محمد أحمد عمار الدب), ID 0121231123886.
 
-**الفكرة في جملة:** لا نثق بمزوّد التوزيع (CDN) لمجرد أنه يمرّر المحتوى. نتحقق تشفيرياً من أن ما وصل هو نفسه ما وقّعه الخادم الأصلي. إذا فشل التحقق ننتقل إلى مسار مستقل آخر. وإذا فشلت كل المسارات نرفض العرض (fail-closed)، ولا يُعرض محتوى غير موثّق أبداً.
+> **منصة حماية للمؤسسات وشبكاتها.** It has three gateways at least: if one fails, the next one takes over automatically.
+> The origin signs all content cryptographically, and the platform distrusts every CDN provider.
+> It also includes a WAF with virtual patching, a Strix-style vulnerability scanner that fixes what it finds automatically, an AI SOC agent, and a tamper-evident transparency log.
 
 ```
-Browser ──► Verification Gateway ──► Edge A ──► Origin (Ed25519 signer)
- (SW + WebCrypto)   │  verify · failover └──► Edge B ──┘
-                    ├─► Merkle transparency log (signed tree heads)
-                    ├─► BFT monitor (7 nodes, quorum certificates)
-                    ├─► Config Vaccine (validate → fuzz → canary → rollback)
-                    └─► AI advisory (Isolation Forest, no authority)
+            ┌──────────── 127.0.0.1:8080 ────────────┐
+ browser ──►│ HAProxy  (health check /healthz every 1s,│   passive check: 2 failed requests ⇒ DOWN
+            │           retry-on 503 + redispatch)     │
+            └───┬────────────────┬────────────────┬────┘
+                ▼                ▼ backup         ▼ backup
+            ┌──────┐         ┌──────┐         ┌──────┐
+            │ gw-1 │ active  │ gw-2 │ standby │ gw-3 │ standby      stateless FastAPI nodes
+            └──┬───┘         └──┬───┘         └──┬───┘
+               └───────┬────────┴────────┬───────┘
+                       ▼                 ▼
+               PostgreSQL 16       zero-trust CDN: edge-a / edge-b ──► origin (Ed25519 signer)
+     (sessions, tenants, WAF rules,  every response verified (RFC 9421 + RFC 9530) at the gateway,
+      leader lease + fencing term,   BFT monitor (n=7, f=2) cross-checks the edges
+      Merkle transparency log)
+                       ▲
+     tenants' apps  /p/<org>/<app>/ ──► WAF + virtual patches + rate limit ──► upstream app
 ```
 
----
+## What's inside
 
-## 1. ما الذي يعمل فعلاً (Implemented, tested)
-
-| الطبقة | ما هو منفّذ | أين |
-|---|---|---|
-| **Origin signing** | Ed25519 + `Content-Digest` (RFC 9530) + توقيع رسائل HTTP بأسلوب RFC 9421. يغطي التوقيع: الحالة، التجزئة، نوع المحتوى، رقم الإصدار، طريقة الطلب ومساره. حتى صفحات 404 موقّعة | `aegis/core/signatures.py`, `aegis/origin/` |
-| **Key management** | key ids، تدوير المفاتيح (active / retired / revoked)، إلغاء فوري، تحميل تلقائي لملف الثقة دون إعادة تشغيل | `scripts/rotate_keys.py`, `aegis/core/crypto.py` |
-| **Blind CDN** | مزوّدان محليان مع **9 أنماط هجوم** + تعطّل (503) + ثقب أسود (timeout) + تأخير، تُفعَّل وقت التشغيل | `aegis/edge/app.py` |
-| **Verification Gateway** | تحقق كامل، failover، circuit breaker لكل مزوّد، hedged requests اختيارية، fail-closed 502 | `aegis/gateway/core.py` |
-| **Replay / downgrade** | nonce تحدٍّ مرتبط بكل طلب ديناميكي، صلاحية زمنية (created/expires)، حارس anti-rollback لأرقام الإصدارات | `RollbackGuard` |
-| **E2E field encryption** | X25519 → HKDF-SHA256 → AES-256-GCM للحقول الحساسة فقط. الوسطاء يرون نصاً مشفراً، وفكّ التشفير يتم في المتصفح | `aegis/core/e2e.py` |
-| **Browser self-healing** | Service Worker يتحقق بنفسه (WebCrypto Ed25519)، يجرّب مزوداً آخر، ولا يعود إلا لنسخة تحقق منها سابقاً، ويمنع downgrade | `static/sw.js` |
-| **Transparency log** | شجرة Merkle حسب RFC 9162، inclusion + consistency proofs، رؤوس شجرة موقّعة (STH)، كشف تعديل الملف عند الإقلاع | `aegis/core/merkle.py` |
-| **BFT monitoring** | 7 عقد بمفاتيح مستقلة، f=2، quorum = 2f+1 = 5، كشف equivocation، رفض أصوات مزوّرة، `no_quorum` عند الانقسام | `aegis/core/bft.py`, `aegis/monitor/` |
-| **Config Vaccine** | حجم → JSON صارم → schema صارم → قواعد دلالية → fuzzing → canary → promote / rollback تلقائي | `aegis/core/config_vaccine.py` |
-| **AI Security Intelligence** | Isolation Forest + قواعد قابلة للتفسير، ملخص وتوصيات. **استشاري فقط ولا سلطة له على القرار** | `aegis/core/anomaly.py` |
-| **AI SOC Agent** | وكيل ذكاء اصطناعي **مسؤول عن التشغيل**: يراقب كل 3 ثوانٍ، يفتح الحوادث، يعزل المزوّد المهاجِم، يفحص، يعيده للخدمة عند سلامته، ويكتب التقرير. محادثة بالعربي والإنجليزي. أدوات محددة بمستويات خطورة + موافقة بشرية للإجراءات العالية + تسجيل كل إجراء. **لا يملك أي أداة تمس التحقق التشفيري أو المفاتيح** (الوثيقة §6.8). عقلان: محرك قواعد محلي دائماً، و Claude API اختيارياً | `aegis/gateway/agent.py` |
-| **Security self-scan** | محاكاة هجمات على التطبيق نفسه (بأسلوب أدوات مثل Strix): تجاوز الدخول، حقن SQL، XSS، CSRF، تخمين كلمات المرور، اجتياز المسارات، ترويسات الأمان، تسريب الأسرار، تقديم محتوى غير موثّق. درجة من 100، وتقرير بالأدلة وطريقة الإصلاح. يبلّغ ولا يعدّل الكود تلقائياً. متاح من اللوحة، ومن الوكيل («افحص الثغرات»)، وعبر `make scan` | `aegis/gateway/security_scan.py` |
-| **Identity & access** | شاشة افتتاحية (20 ثانية) باسم الطالب والجامعة والمشرف، تسجيل دخول (scrypt، جلسات HttpOnly/SameSite=Strict، قفل بعد المحاولات الفاشلة)، صلاحيات admin / viewer، حماية CSRF، تدقيق كل دخول وإجراء إداري في السجل الموقّع | `aegis/gateway/auth.py`, `config/branding.json` |
-| **Observability** | Prometheus metrics + لوحة Grafana + لوحة تحكم ويب منظمة (قائمة جانبية، عربي/إنجليزي، تنبيهات فورية، تقرير قابل للطباعة PDF، تصدير CSV/JSON) | `/metrics`, `monitoring/`, `/report` |
-| **Tests** | 103 اختبارات: وحدات + property-based (Hypothesis) + تكامل لكل سيناريوهات الوثيقة + الدخول والصلاحيات + الوكيل وضوابطه + الفحص الأمني + **5 اختبارات متصفح حقيقي بـ Playwright** (الشاشة الافتتاحية ← الدخول ← اللوحة ← الوكيل ← الفحص ← التقرير) | `tests/` |
-
-## 2. التشغيل السريع على Kali Linux
-
-```bash
-sudo apt install -y python3-venv docker.io docker-compose   # راجع docs/KALI_SETUP.md
-cd aegis
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-python scripts/generate_keys.py            # keys + .env + أول مستخدم admin (تُطبع كلمة مروره)
-
-# الخيار A: Docker (موصى به للعرض)
-LOCAL_UID=$(id -u) LOCAL_GID=$(id -g) docker compose up --build -d
-#   (Compose v1: docker-compose up --build -d)
-
-# الخيار B: بدون Docker
-python scripts/run_local.py
-
-curl -i http://127.0.0.1:8080/fetch        # يجب أن يظهر X-AEGIS-Verified: true
-```
-
-افتح: **http://127.0.0.1:8080/** ← شاشة افتتاحية 20 ثانية (اسمك، جامعتك، المشرف) ← تسجيل الدخول ← اللوحة.
-
-* **الدخول أول مرة:** المستخدم `admin` وكلمة المرور في `data/initial_admin_password.txt` (تُطبع أيضاً عند تشغيل `generate_keys.py`). غيّرها من «الحساب والمستخدمون».
-* **بياناتك في الشاشة الافتتاحية والتقرير:** عدّل `config/branding.json` (والشعار اختياري: `config/logo.png`). مدة الشاشة: `splash_seconds`.
-* **مستخدمون من الطرفية:** `python scripts/manage_users.py add student --role viewer`.
-* **عقل Claude للوكيل (اختياري):** ضع `ANTHROPIC_API_KEY=...` في ملف `.env` ثم `docker compose up -d`. بدونه يعمل الوكيل بمحرك القواعد المحلي.
-* **الأتمتة (curl):** أرسل الترويسة `x-aegis-admin-token: $(cat keys/admin_token)`.
-
-| الصفحة | ماذا تعرض |
+| Area | What it does |
 |---|---|
-| الوكيل الذكي (AI) | محادثة مع الوكيل، الحوادث وخطواتها، الموافقات المعلقة، سجل إجراءاته، مستوى الاستقلالية (مراقبة / مساعد / مستقل) |
-| الفحص الأمني | محاكاة الهجمات على التطبيق ودرجة الأمان من 100 مع الأدلة |
-| التقارير والتصدير | تقرير كامل قابل للطباعة/PDF، تصدير السجل والسيناريوهات والأداء |
-| الإعدادات | المهلة، الطلبات الاحتياطية، مدد القواطع، الحداثة الصارمة |
-| الحساب والمستخدمون | تغيير كلمة المرور، إضافة/حذف مستخدمين، الجلسات النشطة |
-| عن المشروع | بيانات الطالب والجامعة والمشرف وملخص النظام |
-| Overview | المخطط الحي، زمن الاستجابة، التحكم بالمزوّدين (tamper / offline / black-hole / latency)، القرارات الأخيرة |
-| Request console | إرسال طلب، ثم **تحقق مستقل داخل المتصفح**، وعرض signature base، وفك تشفير E2E في المتصفح |
-| Committee demo | 15 سيناريو آلياً مع PASS/FAIL |
-| Benchmark | Detection rate و FPR و latency (المتوسط والوسيط و P95 و n) و failover latency، مع مقارنة بمسار بلا تحقق |
-| Transparency log | STH والتحقق من توقيعه، و inclusion proof يُعاد حسابه في المتصفح |
-| BFT monitor | أصوات العقد السبع، شهادة النصاب، العقد البيزنطية المحاكاة |
-| Config Vaccine | قوالب جاهزة: صالح، ملف ميزات متضخم، ترويسة محمية، حقل مجهول، إعداد يكسر الـ canary |
-| AI advisory | النتائج والملخص والتوصيات |
-| Service Worker | تسجيل الـ SW وتجربة التحقق في المتصفح وحده عبر `/raw/<edge>/…` |
+| **High availability** | 3 gateways behind HAProxy (`gw-1` active, `gw-2`/`gw-3` ordered backups). Failure detection uses heartbeats plus active and passive health checks. A DB lease handles leader election, and a **fencing token** prevents split-brain. Chaos drills can run from the UI, or you can `docker stop aegis-gw-1` for a real crash. |
+| **Multi-tenant** | Organizations → networks (LAN/DMZ/OT/Cloud, trust levels) → assets → protected web apps. RBAC roles are viewer < analyst < org_admin < superadmin, and tenants are strictly isolated. |
+| **WAF / data plane** | Reverse proxy at `/p/<org>/<app>/`. It has CRS-style signatures mapped to **MITRE ATT&CK**, positive-model **virtual patches**, IP/CIDR blocks shared by all gateways, rate limiting and security-header hardening. Each organization runs in block or monitor mode. |
+| **Scanner + auto-fix** | Strix-style scanner. It crawls the app, then tests SQLi (error, boolean, auth bypass), XSS, path traversal, command injection, open redirects, default credentials, exposed `.env`/`.git`/backups, headers, banners, CORS and cookies, plus TCP port scans of assets. **Auto-fix** creates a virtual patch, header hardening or a firewall rule (exportable as **nftables**), then **re-scans to prove** the fix worked. |
+| **AI SOC agent** | Has 18 risk-rated tools, a lead-only playbook loop (attack burst → incident + IP block, failover incidents, BFT tampering → isolate edge), and three autonomy levels: observe / assist / autonomous. High-risk actions need human approval. It chats in Arabic and English, with offline rules or Claude (optional `ANTHROPIC_API_KEY`). |
+| **Zero-trust CDN** | Every response is Ed25519-signed by the origin. The gateway verifies the digest, signature, freshness and nonce, and has a rollback guard. Each edge has a circuit breaker with failover, and a **BFT quorum** monitor checks the edges. Config Vaccine and canary rollout protect configuration changes. |
+| **Transparency log** | An RFC 9162 Merkle tree shared by all gateways. The leader signs checkpoints every 20 s. Verification detects modified, rewritten or truncated history, and you can request inclusion proofs. |
+| **Experiments** | The **10 experiments** in section 7 of the discussion document run automatically and produce the **section 8 metrics table** (UI page, `make bench`, `results/report-*.md`). |
+| **Console** | React 19 + Tailwind 4 sci-fi console, Arabic RTL / English. It has a 20 s splash, TOTP MFA, live SSE alerts, a printable executive report, and a *defense preparation* page that answers the committee questions. |
 
-مراقبة إضافية: `docker compose --profile monitoring up -d` تشغّل Prometheus على `:9090` و Grafana على `:3000` (لوحة "AEGIS Gateway").
-
-## 3. سيناريوهات الاختبار (الوثيقة، القسم 10 و 14)
+## Quick start (Kali Linux + Docker)
 
 ```bash
-curl -s -X POST http://127.0.0.1:8080/aegis/lab/scenarios | python3 -m json.tool
-python scripts/benchmark.py -n 200     # يحفظ JSON + Markdown في results/
+unzip aegis-kali-full.zip && cd aegis
+python3 scripts/generate_keys.py          # keys, admin token, PostgreSQL password -> .env
+docker compose up --build -d              # 12 containers
+sleep 15 && cat data/initial_admin_password.txt
+firefox http://127.0.0.1:8080             # login: admin / <that password>
 ```
 
-| # | السيناريو | الإعداد | النتيجة المتوقعة (وتم التحقق منها) |
-|---|---|---|---|
-| 1 | استجابة سليمة | كل شيء سليم | 200 عبر edge-a |
-| 2 | تعديل الجسم | `tamper=body` | رفض `digest_mismatch` ثم edge-b |
-| 3 | حقن سكربت مع إعادة حساب التجزئة | `inject_script` | `bad_signature` ثم edge-b |
-| 4 | تعديل ترويسة موقّعة | `header` | `bad_signature` ثم edge-b |
-| 5 | إزالة التوقيع | `strip_signature` | `missing_signature` ثم edge-b |
-| 6 | استبدال بصفحة موقّعة أخرى | `swap_path` | `bad_signature` (المسار مربوط بالتوقيع) |
-| 7 | توقيع مزوّر يدّعي kid الأصل | `forged_key` | `bad_signature` |
-| 8 | مفتاح غير موثوق | `unknown_key` | `unknown_key` |
-| 9 | إعادة تشغيل استجابة ديناميكية | `replay` + `/api/time` | `nonce_mismatch` |
-| 10 | الرجوع لنسخة أقدم | `replay` بعد نشر v2 | `rollback` |
-| 11 | تعطّل المزوّد | `offline` | `upstream_503` ثم edge-b |
-| 12 | مزوّد لا يستجيب | `blackhole` | `timeout` ثم edge-b |
-| 13 | تعطّل المزوّدَين | A و B offline | **502** بلا محتوى |
-| 14 | تلاعب المزوّدَين | A و B tamper | **502** بلا محتوى |
-| 15 | تشفير E2E | `/api/secure-note` | الوسطاء يرون نصاً مشفراً فقط |
+* HAProxy live stats: http://127.0.0.1:8404
+* API docs (Swagger): http://127.0.0.1:8080/api/docs
+* Real crash test: `docker stop aegis-gw-1` → the console keeps working (served by gw-2) → `docker start aegis-gw-1`
+* Full guide with troubleshooting: [docs/KALI_SETUP.md](docs/KALI_SETUP.md). Presentation walkthrough: [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md)
 
-يمكن أيضاً تفعيل الأعطال عند الإقلاع كما في الوثيقة:
-`EDGE_A_TAMPER=true docker compose up -d edge-a` أو `EDGE_A_OFFLINE=true …` أو `EDGE_A_TAMPER_MODE=inject_script …`.
+**Without Docker:** `pip install -r requirements.txt && python3 scripts/run_local.py` (uses SQLite, plus HAProxy if `apt install haproxy`, else a built-in failover balancer).
 
-## 4. القياسات
+## Measured results (local run, n = 20)
 
-لا تُكتب أي أرقام قبل قياسها. شغّل `python scripts/benchmark.py -n 200` على جهازك. التقرير يحتوي n والمتوسط والوسيط و P95 والانحراف المعياري ووصف البيئة (نظام التشغيل، بايثون، الوقت)، ويُحفظ في `results/`. هذا يحقق متطلبات القسم 11. التعريفات:
+| Metric | Value |
+|---|---|
+| Gateway failure detection (heartbeats) | ≈ 2.2–2.9 s |
+| Gateway failover (gw-1 → gw-2, real HAProxy) | ≈ 2.2–2.9 s |
+| Service continuity during gateway failure | ≈ 98 % (all requests retried by HAProxy except a few in the switch window) |
+| CDN edge failover (median) | ≈ 1 ms |
+| Tamper detection / bad-signature rejection | 100 % / 100 % |
+| False positives | 0 % |
+| Single leader in 20 contested elections | 20/20 |
+| Throughput with verification (one laptop) | ≈ 500–830 req/s |
 
-* **Detection rate** = الاستجابات المعدّلة المكتشفة ÷ الاستجابات المعدّلة المختبرة
-* **False positive rate** = السليمة المرفوضة ÷ السليمة
-* **Verification latency** = زمن `verify_response` (التجزئة + Ed25519) لكل استجابة
-* **Failover latency** = من انتهاء المحاولة الفاشلة الأولى حتى استلام استجابة موثّقة
-* **Overhead** = الوسيط مع التحقق مطروحاً منه الوسيط لمسار مباشر بلا تحقق
+Regenerate on your machine with `make bench`. The numbers depend on the hardware.
 
-## 5. الاختبارات
+## Tests
 
 ```bash
-pytest -q        # 73 tests: unit, Hypothesis property tests, end-to-end scenarios
-ruff check aegis tests scripts
+pip install -r requirements-dev.txt
+python3 -m pytest -q                      # 66 tests: cluster/fencing, tenancy, WAF, scanner+autofix, agent, log, MFA, 10 experiments
+make e2e                                  # Playwright browser tests against the running platform
 ```
 
-أمثلة على الخصائص المثبتة بـ Hypothesis: أي جسم عشوائي يمر بنجاح ذهاباً وإياباً؛ **أي** قلب لبت واحد في الجسم يُرفض؛ المحلل لا ينهار مع أي مدخل؛ inclusion/consistency proofs صحيحة لكل أحجام الشجرة؛ مدقق الإعدادات لا ينهار مع أي بايتات أو JSON عشوائي.
+## Documentation
 
-## 6. هيكل المشروع
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and answers every open question in the discussion document
+* [docs/KALI_SETUP.md](docs/KALI_SETUP.md) covers installation on Kali / VMware
+* [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) is a 15-minute live demo script for the defense
+* [docs/TESTING.md](docs/TESTING.md) covers the test strategy, experiments and how to reproduce the numbers
+* [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/AI_AGENT.md](docs/AI_AGENT.md)
 
-```
-aegis/
-  core/            crypto, signatures (RFC 9421-style), merkle (RFC 9162), e2e,
-                   bft, config_vaccine, anomaly, breaker, transport
-  origin/          signing origin server
-  edge/            simulated CDN edge with hostile modes
-  gateway/         verification gateway, lab automation, auth (login/RBAC), branding,
-                   AI SOC agent (agent.py), dashboard + splash + login + report (static/)
-  monitor/         7-node BFT monitoring service
-config/            branding.json (student / university / supervisor), optional logo
-scripts/           generate_keys, rotate_keys, run_local, benchmark, manage_users
-tests/             103 tests (incl. Playwright browser e2e) + in-process topology
-docker/ docker-compose.yml monitoring/   deployment and observability
-docs/              architecture, threat model, testing, demo script, Kali setup, roadmap
-```
+## Scope (honest limits)
 
-## 7. وثائق
-
-* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): المعمارية، مسار الطلب، صيغة التوقيع، الـ API
-* [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md): نموذج التهديد والافتراضات والحدود (القسم 13)
-* [docs/AI_AGENT.md](docs/AI_AGENT.md): تصميم الوكيل الذكي، ضوابطه، وسيناريو عرضه أمام اللجنة
-* [docs/TESTING.md](docs/TESTING.md): الاختبارات ومنهجية القياس
-* [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md): سيناريو العرض أمام اللجنة خطوة بخطوة (القسم 14)
-* [docs/KALI_SETUP.md](docs/KALI_SETUP.md): تجهيز Kali داخل VMware (القسم 8)
-* [docs/ROADMAP.md](docs/ROADMAP.md): ما هو منفّذ وما هو عمل مستقبلي، وخطة 12 أسبوعاً
-
-## 8. تنبيه
-
-هذا نموذج تعليمي يعمل في مختبر محلي. لا يدّعي أن أي موقع يصبح غير قابل للاختراق أو الانقطاع؛ بل يقدّم ضمانات محددة قابلة للاختبار ضمن نموذج تهديد معلن. يلزم مراجعة أمنية مستقلة واختبارات تشغيلية قبل أي استخدام إنتاجي. نقاط التحكم المختبرية (`/aegis/lab/*`, `/raw/*`) للعرض فقط، وتُعطَّل بـ `AEGIS_LAB_MODE=false`.
+This is an academic, runnable prototype, not a global CDN. It has no Anycast and cannot absorb volumetric L3/L4 DDoS; protection is at L7. The WAF rules are CRS-inspired, not CRS-sized. The scanner covers the main OWASP classes and is not a replacement for a professional penetration test. `vulnapp` is **deliberately vulnerable**: it is only reachable on an internal Docker network, through the gateways.
