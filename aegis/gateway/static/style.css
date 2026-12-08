@@ -195,3 +195,8 @@ details.incident summary { cursor: pointer; }
   header.top { flex-wrap: wrap; }
 }
 @media print { .side, header.top, #toasts { display: none; } }
+
+.scan-score { display: flex; gap: 18px; align-items: center; margin: 6px 0 14px; }
+.ring { width: 84px; height: 84px; border-radius: 50%; border: 6px solid var(--good); display: grid; place-content: center; text-align: center; line-height: 1.1; }
+.ring.warn { border-color: var(--warning); } .ring.crit { border-color: var(--critical); }
+.ring b { font-size: 24px; } .ring small { color: var(--text-muted); }

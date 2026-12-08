@@ -223,6 +223,12 @@ class LoginLimiter:
                 self._locked[k] = now + self.lockout
                 self._fails[k] = []
 
+    def forget(self, *needles: str) -> None:
+        """Drop the records of exactly these keys (used after a self-scan)."""
+        for store in (self._fails, self._locked):
+            for k in needles:
+                store.pop(k, None)
+
     def success(self, *keys: str) -> None:
         for k in keys:
             if k.startswith("ip:"):

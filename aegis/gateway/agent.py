@@ -214,6 +214,10 @@ class SOCAgent:
                  {"edge": edge}, self._t_probe),
             Tool("generate_report", READ, "إعداد تقرير", "Generate report",
                  "Build an incident and security posture summary for the administrator.", {}, self._t_report),
+            Tool("run_security_scan", LOW, "فحص أمني بمحاكاة الهجمات", "Security scan (attack simulation)",
+                 "Attack the gateway itself (auth bypass, SQL injection, XSS, CSRF, brute force, path traversal, "
+                 "headers, secret disclosure) and report what held. Reports only; never patches code.",
+                 {}, self._t_scan),
             Tool("isolate_edge", LOW, "عزل مزوّد", "Isolate an edge",
                  "Quarantine an edge (take it out of rotation) for N minutes. Availability-only: responses "
                  "are still verified and the edge stays a last resort. Isolating the last healthy edge is high risk.",
@@ -351,6 +355,15 @@ class SOCAgent:
                 "timeline": [f"{t['stage']}: {'ok' if t['ok'] else 'FAIL'} {t['detail']}" for t in r["timeline"]]}
 
     report_store: Callable[[str, dict], None] | None = None
+    scan_fn: Callable[[], Awaitable[dict]] | None = None
+
+    async def _t_scan(self) -> dict:
+        if self.scan_fn is None:
+            return {"error": "scanner not available"}
+        r = await self.scan_fn()
+        return {"score": r["score"], "passed": r["passed"], "total": r["total"], "probes": r["probes"],
+                "failed": [{"id": c["id"], "title": c["title_en"], "evidence": c["evidence"]}
+                           for c in r["checks"] if not c["passed"]]}
 
     def _report_store(self, key: str, value: dict) -> None:
         if self.report_store:
@@ -653,6 +666,7 @@ class SOCAgent:
     # ---- offline rules brain
     INTENTS = [
         ("help", r"help|مساعد|ماذا تستطيع|وش تقدر|شو تقدر|قدرات|أوامر|اوامر"),
+        ("run_security_scan", r"security scan|pentest|vulnerab|ثغر|فحص أمني|افحص الأمان|اختبار اختراق|اختراق"),
         ("release_edge", r"release|unisolate|فك|إلغاء العزل|الغاء العزل|ارجع|أرجع|أعد .*للخدمة"),
         ("isolate_edge", r"isolate|quarantine|اعزل|عزل"),
         ("reset_circuit_breakers", r"breaker|قاطع|قواطع|صفر|صفّر"),
@@ -702,13 +716,15 @@ class SOCAgent:
                         "probe_edges": "«افحص المزوّدين»", "isolate_edge": "«اعزل edge-a لمدة 10 دقائق»",
                         "release_edge": "«فك عزل edge-a»", "analyze_anomalies": "«حلّل الشذوذ»",
                         "verify_transparency_log": "«تحقق من السجل»", "generate_report": "«أعطني تقريراً»",
+                        "run_security_scan": "«افحص الثغرات»",
                         "run_attack_scenarios": "«شغّل سيناريوهات الهجوم»", "restore_lab_edges": "«استعد المزوّدين»"}
         else:
             lines = ["I am the AEGIS security agent. I watch the platform and respond to incidents myself. Try:"]
             examples = {"get_status": "'status'", "list_incidents": "'any attacks?'", "probe_edges": "'probe edges'",
                         "isolate_edge": "'isolate edge-a 10 min'", "release_edge": "'release edge-a'",
                         "analyze_anomalies": "'analyse anomalies'", "verify_transparency_log": "'check the log'",
-                        "generate_report": "'report'", "run_attack_scenarios": "'run scenarios'",
+                        "generate_report": "'report'", "run_security_scan": "'security scan'",
+                        "run_attack_scenarios": "'run scenarios'",
                         "restore_lab_edges": "'restore lab'"}
         for name, ex in examples.items():
             if name in self.tools:
@@ -764,6 +780,16 @@ class SOCAgent:
             f = "\n".join(f"• [{x['severity']}] {x['title']}: {x['evidence']}" for x in r["findings"][:5])
             return (f"تحليل الشذوذ ({r['model']}, {r['samples']} عينة) - استشاري فقط:\n{r['summary']}\n{f}" if ar
                     else f"Anomaly analysis ({r['model']}, {r['samples']} samples) - advisory:\n{r['summary']}\n{f}")
+        if intent == "run_security_scan":
+            if "error" in r:
+                return r["error"]
+            head = (f"الفحص الأمني: {r['passed']}/{r['total']} اختبار صمد، الدرجة {r['score']}/100 ({r['probes']} محاولة هجوم)."
+                    if ar else f"Security scan: {r['passed']}/{r['total']} checks held, score {r['score']}/100 "
+                               f"({r['probes']} attack probes).")
+            if not r["failed"]:
+                return head + ("\nلم تُكتشف ثغرات. التفاصيل في صفحة «الفحص الأمني»." if ar
+                               else "\nNo vulnerability found. Details on the Security scan page.")
+            return head + "\n" + "\n".join(f"✘ {f['title']}: {'; '.join(f['evidence'])}" for f in r["failed"])
         if intent == "generate_report":
             return (f"التقرير: {r['incidents_total']} حادثة ({r['incidents_open']} مفتوحة)، {r['actions_taken']} إجراء "
                     f"نفّذته، {r['pending_approvals']} بانتظار الموافقة. السجل: {r['log_size']} مدخل. "

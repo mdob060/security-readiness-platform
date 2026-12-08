@@ -23,6 +23,8 @@ const AR = {
   acc_pw: "تغيير كلمة المرور", acc_cur: "كلمة المرور الحالية", acc_new: "كلمة المرور الجديدة (8 أحرف و3 أنواع على الأقل)", acc_new2: "تأكيد كلمة المرور الجديدة",
   acc_add: "إضافة مستخدم", acc_uname: "اسم المستخدم", acc_dname: "الاسم الظاهر", acc_pass: "كلمة المرور", acc_role: "الصلاحية", acc_users: "المستخدمون والجلسات النشطة",
   acc_created: "تاريخ الإنشاء", acc_sessions: "الجلسات",
+  v_scan: "الفحص الأمني", scan_title: "محاكاة الهجمات على AEGIS نفسه", scan_run: "ابدأ الفحص",
+  scan_sub: "يلعب دور المهاجم: تجاوز الدخول، حقن SQL، XSS، CSRF، تخمين كلمات المرور، اجتياز المسارات، ترويسات الأمان، تسريب الأسرار. يبلّغ عن النتائج ولا يعدّل الكود تلقائياً.",
 };
 const H2_AR = {
   "Edge providers (lab control)": "مزوّدو المحتوى (تحكم المختبر)",
@@ -54,7 +56,7 @@ function applyLang() {
   $("#btn-lang").textContent = LANG === "ar" ? "EN" : "ع";
   const active = $("#tabs button.active span");
   if (active) $("#view-title").textContent = active.textContent;
-  renderAgent(); renderAbout();
+  renderAgent(); renderAbout(); if (SCAN) renderScan();
   document.dispatchEvent(new CustomEvent("aegis:lang", { detail: LANG }));
 }
 $("#btn-lang").addEventListener("click", () => { LANG = LANG === "ar" ? "en" : "ar"; localStorage.setItem("aegis.lang", LANG); applyLang(); });
@@ -152,8 +154,8 @@ function renderAgent() {
     h("table", {}, h("tbody", {}, ...A.tools.map((t) => h("tr", {}, h("td", {}, ar ? t.title_ar : t.title_en), h("td", {}, riskBadge(t.risk)), h("td", { class: "muted" }, t.description))))),
     h("p", {}, h("b", {}, ar ? "ممنوع على الوكيل بالتصميم (لا توجد أدوات لها): " : "Impossible for the agent by design (no such tools): ")),
     h("ul", {}, ...A.forbidden.map((f) => h("li", { class: "muted" }, `✕ ${f}`))));
-  const chips = ar ? ["ما حالة المنصة؟", "هل هناك هجمات؟", "افحص المزوّدين", "تحقق من السجل", "حلّل الشذوذ", "أعطني تقريراً", "شغّل سيناريوهات الهجوم"]
-    : ["status", "any attacks?", "probe edges", "check the log", "analyse anomalies", "report", "run scenarios"];
+  const chips = ar ? ["ما حالة المنصة؟", "هل هناك هجمات؟", "افحص المزوّدين", "افحص الثغرات", "تحقق من السجل", "حلّل الشذوذ", "أعطني تقريراً", "شغّل سيناريوهات الهجوم"]
+    : ["status", "any attacks?", "probe edges", "security scan", "check the log", "analyse anomalies", "report", "run scenarios"];
   $("#chat-chips").replaceChildren(...chips.map((c) => h("button", { class: "chip", type: "button", onclick: () => sendChat(c) }, c)));
   $("#chat-input").placeholder = ar ? "اكتب سؤالك أو أمرك… (مثال: اعزل edge-a لمدة 10 دقائق)" : "Ask or instruct… (e.g. isolate edge-a 10 min)";
 }
@@ -183,6 +185,35 @@ async function sendChat(text) {
 }
 $("#chat-form").addEventListener("submit", (ev) => { ev.preventDefault(); sendChat($("#chat-input").value); });
 $("#chat-clear").addEventListener("click", async () => { await api("/aegis/agent/chat", { method: "DELETE" }); CHAT = []; renderChat(); });
+
+/* ------------------------------------------------------------------ security scan */
+const SEV = { critical: "crit", high: "warn", medium: "info", low: "muted" };
+const SEV_AR = { critical: "حرجة", high: "عالية", medium: "متوسطة", low: "منخفضة" };
+let SCAN = null;
+function renderScan() {
+  const out = $("#scan-out"), ar = LANG === "ar";
+  if (!SCAN || !SCAN.checks) { out.replaceChildren(h("p", { class: "muted" }, ar ? "لم يُشغّل الفحص بعد." : "Not run yet.")); return; }
+  const r = SCAN;
+  out.replaceChildren(
+    h("div", { class: "scan-score" },
+      h("div", { class: `ring ${r.score === 100 ? "good" : r.score >= 70 ? "warn" : "crit"}` }, h("b", {}, r.score), h("small", {}, "/100")),
+      h("div", {}, h("div", {}, r.passed === r.total ? ok(ar ? `${r.passed}/${r.total} صمدت` : `${r.passed}/${r.total} held`) : bad(ar ? `${r.total - r.passed} ثغرة` : `${r.total - r.passed} finding(s)`)),
+        h("div", { class: "muted" }, ar ? `${r.probes} محاولة هجوم خلال ${fmt(r.duration_ms, 0)} ms · ${time(r.generated_at)}` : `${r.probes} attack probes in ${fmt(r.duration_ms, 0)} ms · ${time(r.generated_at)}`))),
+    h("table", {}, h("thead", {}, h("tr", {}, ...(ar ? ["الاختبار", "الفئة", "الخطورة", "النتيجة", "الدليل"] : ["Check", "Category", "Severity", "Result", "Evidence"]).map((t) => h("th", {}, t)))),
+      h("tbody", {}, ...r.checks.map((c) => h("tr", {},
+        h("td", {}, ar ? c.title_ar : c.title_en), h("td", { class: "mono" }, c.category),
+        h("td", {}, badge(SEV[c.severity], ar ? SEV_AR[c.severity] : c.severity)),
+        h("td", {}, c.passed ? ok(ar ? "صمد" : "held") : bad(ar ? "ثغرة" : "VULNERABLE")),
+        h("td", { class: "muted" }, c.evidence.join(" · "), !c.passed && c.fix ? h("div", {}, `↳ ${c.fix}`) : null))))),
+    h("p", { class: "muted" }, ar ? "كل خطوة مسجلة في سجل الشفافية (security_scan_started / finished). محاولات الفحص تأتي من عنوان مخصص فلا تقفل أي مستخدم حقيقي."
+      : "Logged in the transparency log (security_scan_started / finished). Probes come from a reserved address so no real user is locked out."));
+}
+async function loadScan() { SCAN = await api("/aegis/security/scan").catch(() => null); renderScan(); }
+$("#btn-scan").addEventListener("click", (ev) => busy(ev.target, async () => {
+  $("#scan-out").textContent = LANG === "ar" ? "جارٍ الهجوم على التطبيق…" : "Attacking the application…";
+  SCAN = await post("/aegis/security/scan"); renderScan();
+  toast(`${LANG === "ar" ? "الفحص الأمني" : "Security scan"}: ${SCAN.score}/100`, SCAN.score === 100 ? "good" : "warn");
+}));
 
 /* ------------------------------------------------------------------ settings */
 async function loadSettings() {
@@ -278,6 +309,7 @@ document.addEventListener("aegis:view", (e) => {
   const v = e.detail;
   if (v === "agent") { loadAgent().then(renderAgent); loadChat(); }
   if (v === "settings") loadSettings();
+  if (v === "scan") loadScan();
   if (v === "account") loadUsers();
 });
 (async () => {

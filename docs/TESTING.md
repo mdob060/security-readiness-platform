@@ -38,3 +38,28 @@ Note: lab numbers (everything on one host, loopback network) are not CDN numbers
 * `nmap -sV -p- 127.0.0.1`: only 8080 (and 9090/3000 with the monitoring profile) should be open.
 * OWASP ZAP baseline against `http://127.0.0.1:8080/` with `AEGIS_LAB_MODE=false`.
 * `ruff check aegis tests scripts`: static checks.
+
+
+## Browser end-to-end tests (Playwright)
+
+`tests/e2e/test_browser.py` starts the gateway on a free port and drives a real Chromium:
+
+1. splash screen (20 s countdown, student / university / supervisor) → skip → login (wrong password shown, then success);
+2. attack edge-a (`inject_script`) → the AI agent opens an incident visible in the browser → chat «هل هناك هجمات؟»;
+3. Security scan page → score 100;
+4. viewer account sees no admin controls;
+5. language switch and the printable report.
+
+```bash
+pip install playwright && python -m playwright install chromium
+make e2e          # or: pytest tests/e2e -v
+```
+They are skipped automatically when Playwright is not installed. `AEGIS_CHROMIUM=/path/to/chrome` reuses an existing browser.
+
+## Security self-scan (attack simulation)
+
+`POST /aegis/security/scan` (or `make scan`, the Security scan page, or ask the agent «افحص الثغرات») runs 9 checks
+with ~40 attack probes against the live app, from a reserved address (198.51.100.77) so no real user gets locked out:
+authentication bypass, SQL injection, reflected XSS + CSP, CSRF, brute-force lockout, path traversal, security headers,
+fail-closed verification, secret disclosure. `tests/test_security_scan.py` also plants a weakness and checks that the
+scanner reports it (the scanner is itself tested).

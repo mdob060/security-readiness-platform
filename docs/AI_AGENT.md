@@ -48,5 +48,6 @@ Administrators can talk to it (Arabic or English) on the **AI Agent** page.
 2. Within seconds: alert toast, the agent opens an incident, isolates edge-a, probes, and traffic is served by edge-b.
 3. AI Agent page → read the incident timeline; ask «هل هناك هجمات؟».
 4. Set edge-a back to `none`; when the quarantine ends the agent re-probes and releases it (incident → resolved).
-5. Ask «شغّل سيناريوهات الهجوم» → high-risk → approve → 15/15.
-6. Transparency log → the agent's actions are signed audit entries.
+5. Ask «افحص الثغرات» → the agent runs the attack-simulation scan and reports the score.
+6. Ask «شغّل سيناريوهات الهجوم» → high-risk → approve → 15/15.
+7. Transparency log → the agent's actions are signed audit entries.

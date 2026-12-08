@@ -21,6 +21,7 @@
     <button data-view="agent"><i>✦</i><span data-i18n="v_agent">AI Agent</span><b class="count" id="nav-pending" hidden></b></button>
     <button data-view="console"><i>⇄</i><span data-i18n="v_console">Request console</span></button>
     <div class="grp" data-i18n="g_security">Security</div>
+    <button data-view="scan"><i>⚔</i><span data-i18n="v_scan">Security scan</span></button>
     <button data-view="log"><i>▤</i><span data-i18n="v_log">Transparency log</span></button>
     <button data-view="bft"><i>⬡</i><span data-i18n="v_bft">BFT monitor</span></button>
     <button data-view="ai"><i>∿</i><span data-i18n="v_ai">Anomaly analysis</span></button>
@@ -264,6 +265,18 @@
     <div class="card"><h2 data-i18n="actions">Agent actions (audited)</h2>
       <table><thead><tr><th data-i18n="t_time">Time</th><th data-i18n="t_action">Action</th><th data-i18n="t_risk">Risk</th><th data-i18n="t_by">By</th><th data-i18n="t_status">Status</th></tr></thead><tbody id="agent-actions"></tbody></table></div>
     <div class="card"><h2 data-i18n="toolbox">Tool box &amp; guardrails</h2><div id="agent-tools"></div></div>
+  </div>
+</section>
+
+<!-- ================================================================ SECURITY SCAN -->
+<section class="view" id="view-scan">
+  <div class="card">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><h2 data-i18n="scan_title">Attack simulation against AEGIS itself</h2>
+        <p class="sub" data-i18n="scan_sub">Plays the attacker: authentication bypass, SQL injection, XSS, CSRF, brute force, path traversal, security headers, secret disclosure. Findings are reported, never auto-patched.</p></div>
+      <button class="btn primary admin-only" id="btn-scan" data-i18n="scan_run">Run scan</button>
+    </div>
+    <div id="scan-out" class="muted"></div>
   </div>
 </section>
 

@@ -32,9 +32,10 @@ Browser ──► Verification Gateway ──► Edge A ──► Origin (Ed2551
 | **Config Vaccine** | حجم → JSON صارم → schema صارم → قواعد دلالية → fuzzing → canary → promote / rollback تلقائي | `aegis/core/config_vaccine.py` |
 | **AI Security Intelligence** | Isolation Forest + قواعد قابلة للتفسير، ملخص وتوصيات. **استشاري فقط ولا سلطة له على القرار** | `aegis/core/anomaly.py` |
 | **AI SOC Agent** | وكيل ذكاء اصطناعي **مسؤول عن التشغيل**: يراقب كل 3 ثوانٍ، يفتح الحوادث، يعزل المزوّد المهاجِم، يفحص، يعيده للخدمة عند سلامته، ويكتب التقرير. محادثة بالعربي والإنجليزي. أدوات محددة بمستويات خطورة + موافقة بشرية للإجراءات العالية + تسجيل كل إجراء. **لا يملك أي أداة تمس التحقق التشفيري أو المفاتيح** (الوثيقة §6.8). عقلان: محرك قواعد محلي دائماً، و Claude API اختيارياً | `aegis/gateway/agent.py` |
+| **Security self-scan** | محاكاة هجمات على التطبيق نفسه (بأسلوب أدوات مثل Strix): تجاوز الدخول، حقن SQL، XSS، CSRF، تخمين كلمات المرور، اجتياز المسارات، ترويسات الأمان، تسريب الأسرار، تقديم محتوى غير موثّق. درجة من 100، وتقرير بالأدلة وطريقة الإصلاح. يبلّغ ولا يعدّل الكود تلقائياً. متاح من اللوحة، ومن الوكيل («افحص الثغرات»)، وعبر `make scan` | `aegis/gateway/security_scan.py` |
 | **Identity & access** | شاشة افتتاحية (20 ثانية) باسم الطالب والجامعة والمشرف، تسجيل دخول (scrypt، جلسات HttpOnly/SameSite=Strict، قفل بعد المحاولات الفاشلة)، صلاحيات admin / viewer، حماية CSRF، تدقيق كل دخول وإجراء إداري في السجل الموقّع | `aegis/gateway/auth.py`, `config/branding.json` |
 | **Observability** | Prometheus metrics + لوحة Grafana + لوحة تحكم ويب منظمة (قائمة جانبية، عربي/إنجليزي، تنبيهات فورية، تقرير قابل للطباعة PDF، تصدير CSV/JSON) | `/metrics`, `monitoring/`, `/report` |
-| **Tests** | 94 اختباراً: وحدات + property-based (Hypothesis) + تكامل لكل سيناريوهات الوثيقة + الدخول والصلاحيات + الوكيل وضوابطه | `tests/` |
+| **Tests** | 103 اختبارات: وحدات + property-based (Hypothesis) + تكامل لكل سيناريوهات الوثيقة + الدخول والصلاحيات + الوكيل وضوابطه + الفحص الأمني + **5 اختبارات متصفح حقيقي بـ Playwright** (الشاشة الافتتاحية ← الدخول ← اللوحة ← الوكيل ← الفحص ← التقرير) | `tests/` |
 
 ## 2. التشغيل السريع على Kali Linux
 
@@ -66,6 +67,7 @@ curl -i http://127.0.0.1:8080/fetch        # يجب أن يظهر X-AEGIS-Verifi
 | الصفحة | ماذا تعرض |
 |---|---|
 | الوكيل الذكي (AI) | محادثة مع الوكيل، الحوادث وخطواتها، الموافقات المعلقة، سجل إجراءاته، مستوى الاستقلالية (مراقبة / مساعد / مستقل) |
+| الفحص الأمني | محاكاة الهجمات على التطبيق ودرجة الأمان من 100 مع الأدلة |
 | التقارير والتصدير | تقرير كامل قابل للطباعة/PDF، تصدير السجل والسيناريوهات والأداء |
 | الإعدادات | المهلة، الطلبات الاحتياطية، مدد القواطع، الحداثة الصارمة |
 | الحساب والمستخدمون | تغيير كلمة المرور، إضافة/حذف مستخدمين، الجلسات النشطة |
@@ -142,7 +144,7 @@ aegis/
   monitor/         7-node BFT monitoring service
 config/            branding.json (student / university / supervisor), optional logo
 scripts/           generate_keys, rotate_keys, run_local, benchmark, manage_users
-tests/             94 tests + in-process topology
+tests/             103 tests (incl. Playwright browser e2e) + in-process topology
 docker/ docker-compose.yml monitoring/   deployment and observability
 docs/              architecture, threat model, testing, demo script, Kali setup, roadmap
 ```

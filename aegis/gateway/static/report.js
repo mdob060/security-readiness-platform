@@ -29,6 +29,7 @@
         el("div", { class: "kpi" }, el("b", {}, s.log.size), "مدخل في سجل الشفافية"),
         el("div", { class: "kpi" }, el("b", {}, s.log.integrity_ok ? "✔" : "✘"), "سلامة السجل"),
         el("div", { class: "kpi" }, el("b", {}, R.scenarios ? `${R.scenarios.passed}/${R.scenarios.total}` : "–"), "سيناريوهات اللجنة"),
+        el("div", { class: "kpi" }, el("b", {}, R.security && R.security.checks ? `${R.security.score}/100` : "–"), "الفحص الأمني"),
         el("div", { class: "kpi" }, el("b", {}, ag.incidents.length), "حوادث تعامل معها الوكيل")),
 
       el("h2", {}, "2. حالة المزوّدين (Edges)"),
@@ -51,13 +52,17 @@
         : el("p", { class: "muted" }, "لم يُشغّل بعد."),
       R.benchmark ? el("p", { class: "muted" }, `البيئة: ${R.benchmark.environment.platform} · Python ${R.benchmark.environment.python} · ${R.benchmark.environment.timestamp}`) : null,
 
-      el("h2", {}, "6. حوادث الوكيل الذكي"),
+      el("h2", {}, "6. الفحص الأمني (محاكاة الهجمات)"),
+      R.security && R.security.checks ? el("p", {}, `الدرجة ${R.security.score}/100 — صمد ${R.security.passed} من ${R.security.total} اختبار (${R.security.probes} محاولة هجوم).`) : el("p", { class: "muted" }, "لم يُشغّل بعد — من صفحة «الفحص الأمني»."),
+      R.security && R.security.checks ? table(["الاختبار", "الفئة", "الخطورة", "النتيجة", "الدليل"], R.security.checks.map((c) => [c.title_ar, c.category, c.severity, yes(c.passed, "صمد", "ثغرة"), c.evidence.join(" · ")])) : null,
+
+      el("h2", {}, "7. حوادث الوكيل الذكي"),
       el("p", {}, `مستوى الاستقلالية: ${ag.autonomy} · العقل: ${ag.brain === "claude" ? "Claude API" : "محرك القواعد المحلي"}. الوكيل لا يملك أي صلاحية على التحقق التشفيري (الدليل §6.8).`),
       ag.incidents.length ? table(["المعرّف", "الحادثة", "الخطورة", "الحالة", "العدد", "آخر خطوة"], ag.incidents.map((i) => [i.id, i.title_ar, i.severity, i.status, i.count, (i.timeline.at(-1) || {}).ar || "–"]))
         : el("p", { class: "muted" }, "لا توجد حوادث."),
       ag.actions.length ? table(["الوقت", "الإجراء", "الخطورة", "بواسطة", "الحالة"], ag.actions.map((a) => [t(a.ts), a.title_ar, a.risk, a.approved_by ? `${a.actor} (موافقة ${a.approved_by})` : a.actor, a.status])) : null,
 
-      el("h2", {}, "7. رأس شجرة الشفافية الموقّع (STH)"),
+      el("h2", {}, "8. رأس شجرة الشفافية الموقّع (STH)"),
       table(["الحقل", "القيمة"], ["tree_size", "root_hash", "timestamp", "log_id", "signature", "public_key"].map((k) => [k, el("span", { class: "mono" }, R.sth[k])])),
       el("p", { class: "muted" }, "يمكن لأي طرف التحقق من هذا التوقيع ومن إثباتات التضمين عبر /aegis/log/sth و /aegis/log/proof/{i}."),
     ].filter(Boolean));

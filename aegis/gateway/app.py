@@ -33,6 +33,7 @@ from .auth import COOKIE, ROLES, LoginLimiter, SessionManager, UserStore
 from .branding import Branding
 from .core import Gateway, Outcome
 from .lab import LabController
+from .security_scan import SCANNER_IP, run_scan
 
 log = logging.getLogger("aegis.gateway")
 STATIC = Path(__file__).parent / "static"
@@ -155,7 +156,7 @@ def create_app(
     gw = Gateway(edges, trust, client, tlog, edge_timeout=edge_timeout, hedge_ms=hedge_ms,
                  strict_freshness=env_bool("AEGIS_STRICT_FRESHNESS"))
     lab = LabController(gw, client, admin_token, origin_admin_url)
-    last: dict = {"scenarios": None, "benchmark": None}
+    last: dict = {"scenarios": None, "benchmark": None, "security": None}
 
     def agent_audit(entry: dict) -> None:
         gw.log.append({"ts": int(time.time()), "type": "audit", "user": "agent", "ip": "-", **entry})
@@ -164,7 +165,7 @@ def create_app(
     def report_snapshot() -> dict:
         return {"branding": branding.data(), "status": gw.status(), "version": __version__,
                 "scenarios": last["scenarios"], "benchmark": last["benchmark"],
-                "sth": gw.log.signed_tree_head(), "generated_at": int(time.time())}
+                "security": last["security"], "sth": gw.log.signed_tree_head(), "generated_at": int(time.time())}
 
     agent = SOCAgent(gw, lab, audit=agent_audit, report=report_snapshot, lab_mode=lab_mode,
                      llm=agent_llm, interval=agent_interval)
@@ -278,15 +279,17 @@ def create_app(
         keys = (f"ip:{ip}", f"user:{uname.lower()}")
         wait = limiter.locked_for(*keys)
         if wait:
-            alerts.appendleft({"ts": time.time(), "severity": "warning", "kind": "auth",
-                               "title": "Login locked", "detail": f"{uname} from {ip}: locked {int(wait)} s"})
+            if ip != SCANNER_IP:
+                alerts.appendleft({"ts": time.time(), "severity": "warning", "kind": "auth",
+                                   "title": "Login locked", "detail": f"{uname} from {ip}: locked {int(wait)} s"})
             return JSONResponse({"error": "locked", "retry_after_s": int(wait) + 1}, status_code=429)
         user = await asyncio.to_thread(users.authenticate, uname, req.password)
         if not user:
             limiter.failure(*keys)
             audit("login_failed", request, uname)
-            alerts.appendleft({"ts": time.time(), "severity": "warning", "kind": "auth",
-                               "title": "Failed login", "detail": f"user '{uname}' from {ip}"})
+            if ip != SCANNER_IP:
+                alerts.appendleft({"ts": time.time(), "severity": "warning", "kind": "auth",
+                                   "title": "Failed login", "detail": f"user '{uname}' from {ip}"})
             return JSONResponse({"error": "invalid username or password"}, status_code=401)
         limiter.success(*keys)
         s = sessions.create(user, ip)
@@ -482,6 +485,34 @@ def create_app(
     async def agent_tick():
         await agent.tick()
         return {"ok": True}
+
+    # ------------------------------------------------------------------ attack simulation (self-scan)
+    async def security_scan() -> dict:
+        audit_entry = {"ts": int(time.time()), "type": "audit", "event": "security_scan_started",
+                       "user": "scanner", "ip": SCANNER_IP}
+        gw.log.append(audit_entry)
+        try:
+            result = await run_scan(app, admin_token=admin_token)
+            limiter.forget(*(f"user:{u.strip().lower()}" for u in result["usernames_tried"]))
+        finally:
+            limiter.forget(f"ip:{SCANNER_IP}")
+            sessions.destroy_user("scanner")
+        gw.log.append({"ts": int(time.time()), "type": "audit", "event": "security_scan_finished",
+                       "user": "scanner", "ip": SCANNER_IP, "score": result["score"],
+                       "passed": f"{result['passed']}/{result['total']}"})
+        gw.metrics.log_size.set(gw.log.size)
+        last["security"] = result
+        return result
+
+    agent.scan_fn = security_scan
+
+    @app.get("/aegis/security/scan")
+    async def last_scan():
+        return last["security"] or {}
+
+    @app.post("/aegis/security/scan")
+    async def new_scan():
+        return await security_scan()
 
     def require_lab():
         if not lab_mode:

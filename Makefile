@@ -41,6 +41,12 @@ logs:            ## follow service logs
 scenarios:       ## run the committee scenarios against the running lab
 	curl -s -X POST -H "x-aegis-admin-token: $$(cat keys/admin_token)" http://127.0.0.1:8080/aegis/lab/scenarios | $(PY) -m json.tool
 
+e2e:             ## browser end-to-end tests (needs: pip install playwright && python -m playwright install chromium)
+	$(BIN)/python -m pytest tests/e2e -v
+
+scan:            ## attack-simulation security scan against the running gateway
+	curl -s -X POST -H "x-aegis-admin-token: $$(cat keys/admin_token)" http://127.0.0.1:8080/aegis/security/scan | $(PY) -m json.tool
+
 users:           ## list dashboard users (add: python scripts/manage_users.py add NAME --role viewer)
 	$(BIN)/python scripts/manage_users.py list
 
