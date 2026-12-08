@@ -1,0 +1,26 @@
+{
+  "name": "AEGIS Sentinel — Zero-Trust Security Platform",
+  "short_name": "AEGIS",
+  "description": "حماية المؤسسات وشبكاتها: 3 بوابات بتبديل تلقائي، جدار حماية، ماسح ثغرات، ووكيل SOC.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#05070d",
+  "theme_color": "#05070d",
+  "categories": ["security", "utilities", "business"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "shortcuts": [
+    { "name": "الحوادث / Incidents", "url": "/incidents" },
+    { "name": "البوابات / Gateways", "url": "/cluster" },
+    { "name": "الوكيل / AI agent", "url": "/agent" }
+  ]
+}

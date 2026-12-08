@@ -75,6 +75,7 @@ def main() -> None:
         cfg = "\n".join(ln for ln in cfg.splitlines()
                         if not ln.startswith(("resolvers docker", "    nameserver dns", "    hold ")))
         cfg = cfg.replace(" resolvers docker init-addr last,libc,none", "").replace("bind :8080", f"bind 127.0.0.1:{args.port}")
+        cfg = cfg.replace("bind :8090", "bind 127.0.0.1:8090")
         cfg = cfg.replace("bind :8404", "bind 127.0.0.1:8404")
         for i in range(1, 4):
             cfg = cfg.replace(f"gw-{i}:8000 check", f"127.0.0.1:{args.port + i} check")

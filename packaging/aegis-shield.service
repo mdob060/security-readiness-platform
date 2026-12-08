@@ -1,0 +1,26 @@
+[Unit]
+Description=AEGIS host shield - enforce WAF/SOC blocks and zero-trust rules with nftables
+Documentation=file:///usr/share/doc/aegis/KALI_SETUP.md
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/opt/aegis PYTHONDONTWRITEBYTECODE=1 AEGIS_SHIELD_CLEANUP=1
+EnvironmentFile=/etc/aegis/shield.env
+ExecStart=/usr/bin/python3 -m aegis.shield --protect-port 443 --protect-port 8080
+ExecStopPost=-/usr/sbin/nft delete table inet aegis_shield
+Restart=always
+RestartSec=3
+# least privilege: only the capability needed to program the firewall
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

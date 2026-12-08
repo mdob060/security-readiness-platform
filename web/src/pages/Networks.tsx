@@ -38,6 +38,16 @@ export default function Networks() {
       location.href = `/scanner/${r.scan_id}`;
     } catch (e: any) { toast(e.message, "err"); }
   }
+  async function discover(n: { id: number; name: string; cidr: string }) {
+    if (!confirm(tr(
+      `سيتم مسح الشبكة الحقيقية ${n.cidr} بحثاً عن الأجهزة والمنافذ المفتوحة.\nافحص فقط شبكة تملكها أو لديك إذن مكتوب بفحصها. متابعة؟`,
+      `This sweeps the real network ${n.cidr} for devices and open ports.\nOnly scan networks you own or are authorized to test. Continue?`))) return;
+    try {
+      const r = await post<{ scan_id: number }>("/api/scans", { target_type: "network", target_id: n.id, route: "direct" });
+      toast(tr(`بدأ اكتشاف أجهزة ${n.name}`, `Discovering devices on ${n.name}`), "info");
+      location.href = `/scanner/${r.scan_id}`;
+    } catch (e: any) { toast(e.message, "err"); }
+  }
   async function addNet() {
     try { await post("/api/networks", nf); setNetOpen(false); nets.reload(); toast(tr("أضيفت الشبكة", "Network added")); } catch (e: any) { toast(e.message, "err"); }
   }
@@ -66,6 +76,8 @@ export default function Networks() {
             actions={<>
               <Badge tone={n.trust_level >= 3 ? "ok" : n.trust_level === 0 ? "bad" : "warn"}>{tr("ثقة", "trust")}: {TRUST[n.trust_level]}</Badge>
               <Badge tone="violet">{n.kind}</Badge>
+              {can(me, "analyst") && <button className="rounded-lg bg-cyan-400/10 px-2 py-1 text-[11px] text-cyan-200 hover:bg-cyan-400/20" onClick={() => discover(n)}
+                title={tr("اكتشاف الأجهزة الحقيقية في هذه الشبكة", "Discover the real devices on this network")}><Radar size={11} className="me-1 inline" />{tr("اكتشاف الأجهزة", "Discover")}</button>}
               {admin && <button className="text-slate-500 hover:text-rose-400" onClick={() => rm("networks", n.id)}><Trash2 size={14} /></button>}
             </>}>
             <div className="mb-3 flex items-center gap-2 text-xs text-slate-400">
@@ -120,7 +132,9 @@ export default function Networks() {
             </Field>
           )}
           <Field label={tr("الاسم", "Name")}><input className="input" value={nf.name} onChange={(e) => setNf({ ...nf, name: e.target.value })} /></Field>
-          <Field label="CIDR"><input className="input font-mono" dir="ltr" value={nf.cidr} onChange={(e) => setNf({ ...nf, cidr: e.target.value })} /></Field>
+          <Field label="CIDR"><input className="input font-mono" dir="ltr" placeholder="192.168.1.0/24" value={nf.cidr} onChange={(e) => setNf({ ...nf, cidr: e.target.value })} /></Field>
+          <p className="-mt-1 text-[11px] text-slate-500">{tr("شبكتك الحقيقية: نفّذ  ip -4 addr  على Kali (مثلاً 192.168.1.15/24 ← 192.168.1.0/24). الحد الأقصى للاكتشاف /22.",
+            "Your real network: run  ip -4 addr  on Kali (e.g. 192.168.1.15/24 → 192.168.1.0/24). Discovery max /22.")}</p>
           <div className="grid grid-cols-2 gap-3">
             <Field label={tr("النوع", "Kind")}>
               <select className="input" value={nf.kind} onChange={(e) => setNf({ ...nf, kind: e.target.value })}>

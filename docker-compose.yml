@@ -14,6 +14,8 @@
 #   docker compose up --build -d
 #   cat data/initial_admin_password.txt            # first login: admin / <this password>
 #   docker compose --profile monitoring up -d      # + Prometheus & Grafana
+#   sudo python3 -m aegis.shield                    # + enforce blocks/rules in THIS host's kernel (nftables)
+#   docker compose --profile public up -d          # + HTTPS on AEGIS_DOMAIN (Caddy, ports 80/443)
 
 x-hardening: &hardening
   image: aegis:3.0.0
@@ -56,6 +58,7 @@ x-gateway-env: &gateway-env
   MONITOR_URL: http://monitor:8000
   AEGIS_LABAPP_URL: http://vulnapp:8000
   AEGIS_LAB_MODE: ${AEGIS_LAB_MODE:-true}
+  AEGIS_SECURE_COOKIES: ${AEGIS_SECURE_COOKIES:-false}
   AEGIS_SEED_DEMO: ${AEGIS_SEED_DEMO:-true}
   AEGIS_HEARTBEAT_S: "1.0"
   AEGIS_LEASE_S: "4.0"
@@ -178,6 +181,24 @@ services:
       LAB_NAME: VulnPortal
     networks: [labnet]
 
+  # ------------------------------------------------------------------ public HTTPS (optional)
+  # Public HTTPS entry: automatic Let's Encrypt certificate for AEGIS_DOMAIN
+  # (or a local CA with AEGIS_TLS=internal for a LAN / IP address).
+  caddy:
+    image: caddy:2-alpine
+    profiles: [public]
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      AEGIS_DOMAIN: ${AEGIS_DOMAIN:-localhost}
+      AEGIS_TLS: ${AEGIS_TLS:-internal}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [public]
+    depends_on: [lb]
+
   # ------------------------------------------------------------------ optional observability
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -200,6 +221,8 @@ services:
 
 volumes:
   pgdata: {}
+  caddy_data: {}
+  caddy_config: {}
 
 networks:
   public: {}

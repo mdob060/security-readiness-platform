@@ -7,7 +7,7 @@ URL ?= http://127.0.0.1:8080
 export LOCAL_UID := $(shell id -u)
 export LOCAL_GID := $(shell id -g)
 
-.PHONY: help venv keys test lint run up down ps logs password monitoring drill restore bench bench-local e2e web rotate clean
+.PHONY: help venv keys test lint run up down ps logs password monitoring drill restore bench bench-local e2e web rotate clean shield public deb
 
 help:            ## show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -70,3 +70,13 @@ web:             ## rebuild the React console into aegis/web (needs Node 20+)
 
 rotate:          ## rotate the origin signing key (then: docker compose restart origin gw-1 gw-2 gw-3)
 	$(PY) scripts/rotate_keys.py rotate
+
+shield:          ## enforce WAF/SOC blocks + zero-trust rules in this host's kernel (nftables, needs sudo)
+	sudo env AEGIS_ADMIN_TOKEN="$$(cat keys/admin_token)" AEGIS_SHIELD_CLEANUP=1 $(PY) -m aegis.shield --url $(URL) --protect-port 8080 --protect-port 443
+
+public:          ## HTTPS with Caddy: make public DOMAIN=aegis.example.com EMAIL=you@example.com (LAN: DOMAIN=<IP>)
+	@test -n "$(DOMAIN)" || (echo "usage: make public DOMAIN=... [EMAIL=...]"; exit 1)
+	AEGIS_DOMAIN=$(DOMAIN) AEGIS_TLS=$(or $(EMAIL),internal) AEGIS_SECURE_COOKIES=true $(COMPOSE) --profile public up -d --build
+
+deb:             ## build dist/aegis_3.0.0_all.deb (desktop app for Kali / Debian)
+	bash packaging/build_deb.sh

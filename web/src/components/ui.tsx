@@ -8,7 +8,7 @@ export function Card({ title, icon, actions, children, className = "", bodyClass
   return (
     <section className={`glass relative overflow-hidden ${className}`}>
       {title && (
-        <header className="flex items-center justify-between gap-3 border-b border-white/5 px-5 py-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/5 px-5 py-3.5">
           <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             {icon && <span className="text-cyan-300">{icon}</span>}
             {title}

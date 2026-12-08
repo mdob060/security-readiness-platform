@@ -63,3 +63,6 @@ body {
   .no-print { display: none !important; }
   .print-area { position: static !important; overflow: visible !important; }
 }
+
+/* phones: never let off-canvas UI widen the layout viewport */
+html, body { overflow-x: clip; }

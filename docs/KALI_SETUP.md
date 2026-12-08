@@ -25,6 +25,9 @@ docker compose ps                          # all should be Up / healthy
 cat data/initial_admin_password.txt        # the admin password (appears after the first start)
 ```
 Open Firefox at **http://127.0.0.1:8080**. A 20-second splash screen plays, then the login page. Sign in as `admin` with the password from the file.
+
+> **Want a real application?** Desktop app with a menu icon, protecting your real network and devices, deploying to the internet, and a mobile app: see [REAL_DEPLOYMENT.md](REAL_DEPLOYMENT.md).
+
 Change the password right away from the **"My account"** page, and you can enable two-factor authentication (TOTP) from there too.
 
 Useful URLs:
@@ -70,5 +73,5 @@ python3 scripts/run_local.py      # uses SQLite + HAProxy if installed (or a bui
 | `port is already allocated` (8080) | Another program is using the port. Stop it, or change `127.0.0.1:8080:8080` in docker-compose.yml. |
 | The password file doesn't appear | `docker compose logs gw-1 \| grep "initial superadmin"` |
 | You forgot the password or locked yourself out with MFA | `docker compose exec gw-1 python scripts/manage_users.py passwd admin` (or `mfa-off admin`) |
-| PermissionError on `data/` or `keys/` | Run `export LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)` before `up` (the Makefile does this for you). |
+| PermissionError on `data/` or `keys/` | Re-run `python3 scripts/generate_keys.py` as the same user that owns the folder (it writes `LOCAL_UID`/`LOCAL_GID` into `.env`), then `docker compose up -d`. |
 | Wipe all data and start over | `docker compose down -v && rm -f data/initial_admin_password.txt` |

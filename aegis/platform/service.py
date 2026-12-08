@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy import func, select
 
 from aegis.db.models import Asset, Event, Finding, Incident, Network, Organization, ProtectedApp, Scan, Traffic, User
-from aegis.platform.scanner import ScanRunner, remediate
+from aegis.platform.scanner import TARGET_MODELS, ScanRunner, remediate
 from aegis.platform.security import generate_password, hash_password
 
 log = logging.getLogger("aegis.platform")
@@ -110,10 +110,12 @@ class Platform:
     # ------------------------------------------------------------------ scans
     async def start_scan(self, org_id: int, target_type: str, target_id: int, route: str, actor: str) -> int:
         async with self.db.sessions() as s:
-            obj = await s.get(ProtectedApp if target_type == "app" else Asset, target_id)
+            obj = await s.get(TARGET_MODELS[target_type], target_id)
             if obj is None or obj.org_id != org_id:
                 raise LookupError("target not in this organization")
-            label = f"{obj.name} ({'/p/…/' + obj.slug if target_type == 'app' else obj.host})"
+            where = {"app": lambda o: "/p/…/" + o.slug, "asset": lambda o: o.host,
+                     "network": lambda o: o.cidr}[target_type](obj)
+            label = f"{obj.name} ({where})"
         async with self.db.write_lock:
             async with self.db.sessions() as s, s.begin():
                 sc = Scan(org_id=org_id, target_type=target_type, target_id=target_id, target_label=label,

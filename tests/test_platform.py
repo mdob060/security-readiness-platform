@@ -188,6 +188,49 @@ async def test_network_asset_scan_and_firewall_fix(L, admin):
     assert "table inet aegis_demo_bank" in nft and "drop" in nft
 
 
+async def test_network_discovery_builds_inventory(L, admin):
+    """A real-network sweep: live hosts become assets, risky services become findings."""
+    fake = {"10.77.0.5": [22, 80], "10.77.0.9": [23, 445, 3389]}
+
+    async def probe(host, ports):
+        return [p for p in fake.get(host, []) if p in ports]
+    for i in range(3):
+        L.node(i).port_probe = probe
+    net = (await admin.post("/api/networks", json={"name": "Office LAN", "cidr": "10.77.0.0/28",
+                                                   "trust_level": 1, "org_id": 1})).json()
+    s = await scan(admin, "network", net["id"], route="direct")
+    assert s["status"] == "done" and s["summary"]["hosts"] == 2 and s["summary"]["assets_added"] == 2
+    assets = {a["host"]: a for a in (await admin.get("/api/assets")).json()["assets"]}
+    assert assets["10.77.0.9"]["open_ports"] == [23, 445, 3389] and assets["10.77.0.9"]["risk"] > 50
+    assert assets["10.77.0.5"]["network_id"] == net["id"]
+    assert sum(1 for f in s["findings"] if f["endpoint"].startswith("10.77.0.9:")) == 3
+    # a second sweep updates instead of duplicating
+    s2 = await scan(admin, "network", net["id"], route="direct")
+    assert s2["summary"]["assets_added"] == 0
+    big = (await admin.post("/api/networks", json={"name": "huge", "cidr": "10.0.0.0/16", "org_id": 1})).json()
+    r = await admin.post("/api/scans", json={"target_type": "network", "target_id": big["id"]})
+    assert r.status_code == 400
+
+
+async def test_host_shield_policy_and_report(L, admin):
+    from aegis.shield import build_ruleset
+    r = await admin.post("/api/waf/blocks", json={"cidr": "198.51.100.7", "reason": "test", "minutes": 30})
+    assert r.status_code == 200, r.text
+    pol = (await admin.get("/api/firewall/enforce")).json()
+    assert "198.51.100.7/32" in pol["blocks"] and pol["version"]
+    script, nb, _nr = build_ruleset(pol)
+    assert "198.51.100.7/32" in script and nb == len(pol["blocks"])
+    # hostile input is dropped, never interpolated
+    evil, nb2, nr2 = build_ruleset({"blocks": ["1.2.3.4; flush ruleset", "0.0.0.0/0"],
+                                    "rules": [{"id": 1, "action": "drop", "proto": "tcp", "port": 22,
+                                               "src": "x; flush ruleset", "dst": "any"}]})
+    assert "flush" not in evil and nb2 == 0 and nr2 == 0
+    rep = {"host": "kali", "version": pol["version"], "blocks": nb, "rules": 0, "mode": "enforce"}
+    assert (await admin.post("/api/firewall/shield", json=rep)).status_code == 200
+    sh = (await admin.get("/api/firewall/shields")).json()["shields"]
+    assert sh[0]["host"] == "kali" and sh[0]["online"]
+
+
 # ---------------------------------------------------------------------------- SOC agent
 async def test_agent_blocks_attack_burst(L, admin):
     app = await bank_app(admin)

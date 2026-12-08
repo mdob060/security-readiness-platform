@@ -163,7 +163,14 @@ def create_app(cfg: Config) -> FastAPI:
         target = (static_dir / full).resolve()
         if full and target.is_file() and static_dir.resolve() in target.parents:
             headers = {"cache-control": "public, max-age=31536000, immutable"} if full.startswith("assets/") else {}
-            return FileResponse(target, headers=headers)
+            media = None
+            if full in ("sw.js", "manifest.webmanifest"):  # PWA: always revalidate
+                headers = {"cache-control": "no-cache"}
+                if full == "sw.js":
+                    headers["service-worker-allowed"] = "/"
+                else:
+                    media = "application/manifest+json"
+            return FileResponse(target, headers=headers, media_type=media)
         if index.exists():
             return FileResponse(index, headers={"cache-control": "no-cache"})
         return JSONResponse({"detail": "console not built - run `make web`"}, status_code=404)

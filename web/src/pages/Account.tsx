@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { KeyRound, ShieldCheck, Smartphone, UserCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BellRing, Download, KeyRound, MonitorSmartphone, ShieldCheck, Smartphone, UserCircle } from "lucide-react";
+import { canInstall, disableNotify, enableNotify, install, isStandalone, notifyEnabled, notifySupported, onInstallChange } from "../lib/device";
 import { useI18n, useMe, useToast } from "../lib/hooks";
 import { post } from "../lib/api";
 import { Badge, Card, Field, PageHeader } from "../components/ui";
@@ -72,7 +73,53 @@ export default function Account() {
             <button className="btn-primary" onClick={changePw}>{tr("تغيير", "Change")}</button>
           </div>
         </Card>
+        <DeviceCard />
       </div>
     </div>
+  );
+}
+
+function DeviceCard() {
+  const { tr } = useI18n();
+  const toast = useToast();
+  const [, force] = useState(0);
+  useEffect(() => onInstallChange(() => force((x) => x + 1)), []);
+  const secure = window.isSecureContext;
+  const notifyOn = notifyEnabled();
+  return (
+    <Card title={tr("التطبيق على هذا الجهاز", "App on this device")} icon={<MonitorSmartphone size={16} />} className="lg:col-span-2">
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 text-sm text-white"><Download size={15} /> {tr("تثبيت AEGIS كتطبيق", "Install AEGIS as an app")}
+            {isStandalone() && <Badge tone="ok">{tr("مثبّت", "installed")}</Badge>}</div>
+          <p className="text-xs text-slate-400">{tr(
+            "على الجوال (Android/iPhone) أو الحاسوب: أيقونة على الشاشة الرئيسية، نافذة مستقلة بلا شريط متصفح، ويفتح حتى بدون إنترنت (آخر واجهة محفوظة).",
+            "Phone (Android/iPhone) or desktop: a home-screen icon, its own window without browser bars, and the shell opens offline.")}</p>
+          {canInstall() ? (
+            <button className="btn-primary" onClick={async () => { if (await install()) toast(tr("تم التثبيت", "Installed"), "ok"); }}>
+              <Download size={15} /> {tr("تثبيت الآن", "Install now")}</button>
+          ) : !isStandalone() && (
+            <p className="text-xs text-amber-300/90">{secure ? tr(
+              "إن لم يظهر زر التثبيت: Android/Chrome ← القائمة ⋮ ← «تثبيت التطبيق». iPhone/Safari ← مشاركة ← «إضافة إلى الشاشة الرئيسية».",
+              "No button? Android/Chrome: menu ⋮ → “Install app”. iPhone/Safari: Share → “Add to Home Screen”.") : tr(
+              "التثبيت يتطلب HTTPS: شغّل النشر العام (docker compose --profile public) ثم افتح الرابط https من الجوال.",
+              "Installing needs HTTPS: run the public profile (docker compose --profile public) and open the https link on the phone.")}</p>
+          )}
+        </div>
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 text-sm text-white"><BellRing size={15} /> {tr("تنبيهات الهجمات على الجهاز", "Attack alerts on this device")}
+            {notifyOn && <Badge tone="ok">{tr("مفعّلة", "on")}</Badge>}</div>
+          <p className="text-xs text-slate-400">{tr(
+            "إشعار نظام (مع اهتزاز على الجوال) لكل حدث عالي الخطورة: هجوم محظور، سقوط بوابة، حادثة جديدة.",
+            "A system notification (with vibration on phones) for every high-severity event: blocked attack, gateway down, new incident.")}</p>
+          {!notifySupported() ? <p className="text-xs text-slate-500">{tr("غير مدعوم في هذا المتصفح", "Not supported by this browser")}</p>
+            : notifyOn ? <button className="btn-ghost" onClick={() => { disableNotify(); force((x) => x + 1); }}>{tr("إيقاف", "Turn off")}</button>
+            : <button className="btn-primary" onClick={async () => {
+                if (await enableNotify()) { toast(tr("تم تفعيل التنبيهات", "Alerts enabled"), "ok"); force((x) => x + 1); }
+                else toast(tr("رفض المتصفح الإذن", "Permission denied"), "err");
+              }}><BellRing size={15} /> {tr("تفعيل التنبيهات", "Enable alerts")}</button>}
+        </div>
+      </div>
+    </Card>
   );
 }

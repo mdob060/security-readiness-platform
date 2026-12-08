@@ -43,6 +43,9 @@ def ensure_env() -> None:
     if "AEGIS_DB_PASSWORD" not in keys:
         lines.append(f"AEGIS_DB_PASSWORD={secrets.token_urlsafe(24)}")
         print("[+] PostgreSQL password: generated (in .env)")
+    # the containers run as the owner of keys/ and data/ (works with or without `make`)
+    lines = [ln for ln in lines if not ln.startswith(("LOCAL_UID=", "LOCAL_GID="))]
+    lines += [f"LOCAL_UID={os.getuid()}", f"LOCAL_GID={os.getgid()}"]
     tok = root / "keys" / "admin_token"
     if "AEGIS_ADMIN_TOKEN" not in keys and tok.exists():
         lines.append(f"AEGIS_ADMIN_TOKEN={tok.read_text().strip()}")

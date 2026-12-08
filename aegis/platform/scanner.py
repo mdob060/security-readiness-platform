@@ -12,6 +12,10 @@ cookies and CORS.
 Network targets (assets): TCP connect scan of common ports + risky-service
 rules (telnet, SMB, RDP, exposed databases, Docker API...).
 
+Network discovery (networks): sweep a real CIDR the tenant registered (at most
+/22), find live hosts (an open port or a TCP reset both prove a host is up),
+port-scan each one, and add/refresh them in the asset inventory with findings.
+
 A scan can go ``direct`` to the upstream (how exposed is the code itself) or
 through the ``gateway`` (what an attacker on the internet really reaches).
 """
@@ -19,8 +23,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import re
 import secrets
+import socket
 import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -29,7 +35,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 import httpx
 from sqlalchemy import select
 
-from aegis.db.models import Asset, Finding, FirewallRule, Organization, ProtectedApp, Scan, VirtualPatch
+from aegis.db.models import Asset, Finding, FirewallRule, Network, Organization, ProtectedApp, Scan, VirtualPatch
 from aegis.platform.intel import RISKY_PORTS, SCAN_PORTS, SERVICE_NAMES, describe
 
 SQL_ERRORS = re.compile(r"(sql syntax|sqlite3?\.|operationalerror|unclosed quotation|pg::|psql:|ora-\d{5}|"
@@ -42,6 +48,9 @@ REDIRECT_PARAMS = re.compile(r"^(next|url|redirect|return|returnto|return_url|go
 LOGIN_OK = re.compile(r"(welcome|logout|dashboard|signed in|my account)", re.I)
 SEV_WEIGHT = {"critical": 25, "high": 15, "medium": 8, "low": 3, "info": 0}
 UA = "AEGIS-Scanner/3.0 (+authorized assessment)"
+MAX_DISCOVERY_HOSTS = 1024  # a /22
+SWEEP_PORTS = [22, 80, 443, 445, 3389, 139, 53, 8080, 21, 23, 5900, 3306, 9100, 631, 554, 8443]
+TARGET_MODELS = {"app": ProtectedApp, "asset": Asset, "network": Network}
 
 
 @dataclass
@@ -134,7 +143,7 @@ class ScanRunner:
         async with self.db.sessions() as s:
             sc = await s.get(Scan, self.scan_id)
             org = await s.get(Organization, sc.org_id)
-            target = await s.get(ProtectedApp if sc.target_type == "app" else Asset, sc.target_id)
+            target = await s.get(TARGET_MODELS[sc.target_type], sc.target_id)
         t0 = time.time()
         try:
             await self.flush(status="running")
@@ -143,10 +152,14 @@ class ScanRunner:
                         else target.upstream.rstrip("/"))
                 await self.say(f"$ aegis-scan --target {base} --route {sc.route} --tenant {org.slug}", "cmd", True)
                 await self.web_scan(base)
+            elif sc.target_type == "network":
+                await self.say(f"$ aegis-scan --target {target.cidr} --mode discovery --tenant {org.slug}", "cmd", True)
+                await self.discover(target)
             else:
                 await self.say(f"$ aegis-scan --target {target.host} --mode network --tenant {org.slug}", "cmd", True)
                 await self.net_scan(target)
-            stats = await self.store(sc, org, target)
+            stats = await (self.store_discovery(sc, org, target) if sc.target_type == "network"
+                           else self.store(sc, org, target))
             score = max(0, 100 - sum(SEV_WEIGHT[describe(f["check"])["severity"]] for f in self.found))
             await self.say(f"done in {time.time() - t0:.1f}s - {self.probes} probes, {len(self.found)} "
                            f"vulnerabilit{'y' if len(self.found) == 1 else 'ies'}, {self.blocked} blocked by WAF, "
@@ -312,89 +325,191 @@ class ScanRunner:
                 self.add("cookie_flags", ep.path, "", "Set-Cookie: " + cookie[:120])
 
     # ------------------------------------------------------------------ network
-    async def net_scan(self, asset: Asset) -> None:
-        host = asset.host
-        await self.say(f"[1/2] TCP connect scan of {len(SCAN_PORTS)} common ports on {host}...", "phase", True)
-        sem = asyncio.Semaphore(40)
+    async def tcp_ports(self, host: str, ports: list[int], timeout: float = 0.8,
+                        sem: asyncio.Semaphore | None = None) -> tuple[list[int], bool]:
+        """TCP connect scan. Returns (open ports, host answered). A refused connection
+        (TCP RST) also proves the host is alive."""
+        connect = getattr(self.node, "port_probe", None)
+        if connect:  # tests inject a fake network
+            self.probes += len(ports)
+            found = sorted(set(await connect(host, list(ports))) & set(ports))
+            return found, bool(found)
+        sem = sem or asyncio.Semaphore(40)
         open_ports: list[int] = []
+        alive = False
 
         async def probe(port: int) -> None:
+            nonlocal alive
             async with sem:
                 self.probes += 1
                 try:
-                    fut = asyncio.open_connection(host, port)
-                    _r, w = await asyncio.wait_for(fut, timeout=0.8)
+                    _r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
                     open_ports.append(port)
+                    alive = True
                     w.close()
                     with contextlib.suppress(Exception):
                         await w.wait_closed()
+                except ConnectionRefusedError:
+                    alive = True
                 except (TimeoutError, OSError):
                     pass
 
-        connect = getattr(self.node, "port_probe", None)
-        if connect:  # tests inject a fake network
-            open_ports = list(await connect(host, SCAN_PORTS))
-            self.probes += len(SCAN_PORTS)
-        else:
-            await asyncio.gather(*(probe(p) for p in SCAN_PORTS))
-        open_ports.sort()
-        self.open_ports = open_ports
-        listing = ", ".join(f"{p}/{SERVICE_NAMES.get(p, 'tcp')}" for p in open_ports) or "none"
-        await self.say(f"      open: {listing}", "info", True)
-        await self.say("[2/2] evaluating exposure against zero-trust policy...", "phase", True)
+        await asyncio.gather(*(probe(p) for p in ports))
+        return sorted(open_ports), alive or bool(open_ports)
+
+    def evaluate_ports(self, host: str, open_ports: list[int]) -> list[str]:
+        out = []
         for p in open_ports:
             if p in RISKY_PORTS:
                 svc, check, _cvss = RISKY_PORTS[p]
                 self.add(check, f"{host}:{p}", str(p), f"{svc} reachable on {host}:{p}")
-                await self.say(f"→ {host}:{p:<6} {svc:<22} {describe(check)['title_en']:<36} FOUND", "found")
+                out.append(f"→ {host}:{p:<6} {svc:<22} {describe(check)['title_en']:<36} FOUND")
             else:
-                await self.say(f"→ {host}:{p:<6} {SERVICE_NAMES.get(p, 'tcp'):<22} ok", "ok")
+                out.append(f"→ {host}:{p:<6} {SERVICE_NAMES.get(p, 'tcp'):<22} ok")
+        return out
+
+    async def net_scan(self, asset: Asset) -> None:
+        host = asset.host
+        await self.say(f"[1/2] TCP connect scan of {len(SCAN_PORTS)} common ports on {host}...", "phase", True)
+        open_ports, _alive = await self.tcp_ports(host, SCAN_PORTS)
+        self.open_ports = open_ports
+        listing = ", ".join(f"{p}/{SERVICE_NAMES.get(p, 'tcp')}" for p in open_ports) or "none"
+        await self.say(f"      open: {listing}", "info", True)
+        await self.say("[2/2] evaluating exposure against zero-trust policy...", "phase", True)
+        for line in self.evaluate_ports(host, open_ports):
+            await self.say(line, "found" if line.endswith("FOUND") else "ok")
+
+    async def discover(self, net: Network) -> None:
+        """Sweep a real network: live hosts -> full port scan -> inventory."""
+        network = ipaddress.ip_network(net.cidr, strict=False)
+        hosts = [str(h) for h in (network.hosts() if network.num_addresses > 2 else network)]
+        if len(hosts) > MAX_DISCOVERY_HOSTS:
+            await self.say(f"refusing to sweep {len(hosts)} addresses (max {MAX_DISCOVERY_HOSTS}, a /22)", "error", True)
+            self.hosts = {}
+            return
+        await self.say(f"[1/3] host discovery: {len(hosts)} address(es) in {network} "
+                       f"x {len(SWEEP_PORTS)} ports (TCP connect + RST)...", "phase", True)
+        sem = asyncio.Semaphore(256)
+        live: dict[str, list[int]] = {}
+
+        async def sweep(h: str) -> None:
+            ports, alive = await self.tcp_ports(h, SWEEP_PORTS, timeout=0.6, sem=sem)
+            if alive:
+                live[h] = ports
+                await self.say(f"      host up: {h}" + (f"  ({', '.join(map(str, ports))})" if ports else ""), "info")
+
+        await asyncio.gather(*(sweep(h) for h in hosts))
+        await self.say(f"      {len(live)} live host(s)", "info", True)
+        await self.say(f"[2/3] port scan of {len(SCAN_PORTS)} services on every live host...", "phase", True)
+        rest = [p for p in SCAN_PORTS if p not in SWEEP_PORTS]
+
+        async def full(h: str) -> None:
+            more, _ = await self.tcp_ports(h, rest, sem=sem)
+            live[h] = sorted(set(live[h]) | set(more))
+
+        await asyncio.gather(*(full(h) for h in live))
+        await self.say("[3/3] evaluating exposure and updating the asset inventory...", "phase", True)
+        loop = asyncio.get_running_loop()
+        self.hosts = {}
+        for h in sorted(live, key=lambda x: ipaddress.ip_address(x)):
+            name = h
+            with contextlib.suppress(Exception):
+                name = (await asyncio.wait_for(loop.run_in_executor(None, socket.gethostbyaddr, h), 1.0))[0]
+            self.hosts[h] = {"ports": live[h], "name": name}
+            for line in self.evaluate_ports(h, live[h]):
+                await self.say(line, "found" if line.endswith("FOUND") else "ok")
+
+    @staticmethod
+    def guess_kind(ports: list[int]) -> tuple[str, str]:
+        ps = set(ports)
+        if ps & {3389, 445, 139}:
+            return "workstation" if 80 not in ps else "server", "Windows"
+        if ps & {9100, 631}:
+            return "printer", ""
+        if 554 in ps:
+            return "camera", ""
+        if ps & {53} and ps & {80, 443}:
+            return "router", ""
+        if 22 in ps:
+            return "server", "Linux/Unix"
+        return "server", ""
 
     # ------------------------------------------------------------------ persistence
     async def store(self, sc: Scan, org: Organization, target) -> dict:
         """Upsert findings (one row per target/check/endpoint/param) and verify old ones."""
-        now = time.time()
-        new = reopened = verified = 0
         async with self.db.write_lock:
             async with self.db.sessions() as s, s.begin():
-                existing = (await s.execute(select(Finding).where(
-                    Finding.target_type == sc.target_type, Finding.target_id == sc.target_id))).scalars().all()
-                index = {(f.check, f.endpoint, f.param): f for f in existing}
-                seen = set()
-                for f in self.found:
-                    key = (f["check"], f["endpoint"], f["param"])
-                    seen.add(key)
-                    meta = describe(f["check"])
-                    row = index.get(key)
-                    if row is None:
-                        s.add(Finding(org_id=org.id, scan_id=sc.id, target_type=sc.target_type,
-                                      target_id=sc.target_id, check=f["check"], title=meta["title_en"],
-                                      severity=meta["severity"], cvss=meta["cvss"], cwe=meta.get("cwe", ""),
-                                      attack=meta.get("attack", ""), endpoint=f["endpoint"], param=f["param"],
-                                      evidence=f["evidence"], fix=meta.get("fix_en", ""), status="open",
-                                      created_at=now))
-                        new += 1
-                    else:
-                        row.scan_id, row.evidence = sc.id, f["evidence"]
-                        if row.status in ("mitigated", "fixed"):
-                            row.status = "open" if row.patch_id is None else "patched"
-                            reopened += 1
-                for key, row in index.items():
-                    if key in seen or row.status in ("accepted",):
-                        continue
-                    # not reproduced by this scan
-                    if sc.route == "direct" or sc.target_type == "asset":
-                        if row.status != "fixed":
-                            row.status, verified = "fixed", verified + 1
-                    elif row.status in ("open", "patched"):
-                        row.status = "mitigated" if row.patch_id else "fixed"
-                        verified += 1
-                if sc.target_type == "asset":
-                    asset = await s.get(Asset, sc.target_id)
-                    asset.open_ports = getattr(self, "open_ports", [])
-                    asset.last_scan = now
-                    worst = max((describe(f["check"])["cvss"] for f in self.found), default=0.0)
-                    asset.risk = round(min(100.0, worst * 10 * (0.6 + asset.criticality * 0.08)), 1)
+                return await self._persist(s, sc, org, sc.target_type, sc.target_id, self.found,
+                                           getattr(self, "open_ports", []))
+
+    async def store_discovery(self, sc: Scan, org: Organization, net: Network) -> dict:
+        totals = {"new": 0, "reopened": 0, "verified": 0, "hosts": 0, "assets_added": 0}
+        async with self.db.write_lock:
+            async with self.db.sessions() as s, s.begin():
+                known = {a.host: a for a in (await s.execute(
+                    select(Asset).where(Asset.org_id == org.id))).scalars().all()}
+                for host, info in getattr(self, "hosts", {}).items():
+                    a = known.get(host)
+                    if a is None:
+                        kind, os_ = self.guess_kind(info["ports"])
+                        label = info["name"] if info["name"] != host else f"{kind}-{host.split('.')[-1]}"
+                        a = Asset(org_id=org.id, network_id=net.id, name=label[:80], host=host, kind=kind, os=os_,
+                                  criticality=3)
+                        s.add(a)
+                        await s.flush()
+                        totals["assets_added"] += 1
+                    elif a.network_id is None:
+                        a.network_id = net.id
+                    found = [f for f in self.found if f["endpoint"].startswith(f"{host}:")]
+                    st = await self._persist(s, sc, org, "asset", a.id, found, info["ports"])
+                    for k in ("new", "reopened", "verified"):
+                        totals[k] += st[k]
+                    totals["hosts"] += 1
+        await self.say(f"      inventory: {totals['hosts']} host(s), {totals['assets_added']} new asset(s)", "info", True)
+        return totals
+
+    async def _persist(self, s, sc: Scan, org: Organization, target_type: str, target_id: int,
+                       found_list: list[dict], open_ports: list[int]) -> dict:
+        now = time.time()
+        new = reopened = verified = 0
+        existing = (await s.execute(select(Finding).where(
+            Finding.target_type == target_type, Finding.target_id == target_id))).scalars().all()
+        index = {(f.check, f.endpoint, f.param): f for f in existing}
+        seen = set()
+        for f in found_list:
+            key = (f["check"], f["endpoint"], f["param"])
+            seen.add(key)
+            meta = describe(f["check"])
+            row = index.get(key)
+            if row is None:
+                s.add(Finding(org_id=org.id, scan_id=sc.id, target_type=target_type,
+                              target_id=target_id, check=f["check"], title=meta["title_en"],
+                              severity=meta["severity"], cvss=meta["cvss"], cwe=meta.get("cwe", ""),
+                              attack=meta.get("attack", ""), endpoint=f["endpoint"], param=f["param"],
+                              evidence=f["evidence"], fix=meta.get("fix_en", ""), status="open",
+                              created_at=now))
+                new += 1
+            else:
+                row.scan_id, row.evidence = sc.id, f["evidence"]
+                if row.status in ("mitigated", "fixed"):
+                    row.status = "open" if row.patch_id is None else "patched"
+                    reopened += 1
+        for key, row in index.items():
+            if key in seen or row.status in ("accepted",):
+                continue
+            # not reproduced by this scan
+            if sc.route == "direct" or target_type == "asset":
+                if row.status != "fixed":
+                    row.status, verified = "fixed", verified + 1
+            elif row.status in ("open", "patched"):
+                row.status = "mitigated" if row.patch_id else "fixed"
+                verified += 1
+        if target_type == "asset":
+            asset = await s.get(Asset, target_id)
+            asset.open_ports = list(open_ports)
+            asset.last_scan = now
+            worst = max((describe(f["check"])["cvss"] for f in found_list), default=0.0)
+            asset.risk = round(min(100.0, worst * 10 * (0.6 + asset.criticality * 0.08)), 1)
         return {"new": new, "reopened": reopened, "verified": verified}
 
 

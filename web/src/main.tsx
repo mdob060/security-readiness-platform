@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import "./index.css";
 import { api } from "./lib/api";
+import { initDevice } from "./lib/device";
 import { LangProvider, MeCtx, ToastProvider, type Me } from "./lib/hooks";
 import { Shell } from "./components/Shell";
 import Welcome from "./pages/Welcome";
@@ -70,6 +71,8 @@ function Protected() {
     </MeCtx.Provider>
   );
 }
+
+initDevice();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

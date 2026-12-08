@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import time
@@ -29,6 +30,7 @@ from aegis.db.models import (
 )
 from aegis.platform.deps import Principal, principal
 from aegis.platform.intel import ATTACK, CHECKS, describe
+from aegis.platform.scanner import MAX_DISCOVERY_HOSTS, TARGET_MODELS
 
 router = APIRouter(prefix="/api")
 
@@ -136,7 +138,7 @@ async def resolve_incident(iid: int, request: Request, p: Principal = Depends(pr
 
 # ---------------------------------------------------------------------------- scanner
 class ScanBody(BaseModel):
-    target_type: str = Field(pattern="^(app|asset)$")
+    target_type: str = Field(pattern="^(app|asset|network)$")
     target_id: int
     route: str = Field(default="gateway", pattern="^(gateway|direct)$")
 
@@ -166,9 +168,13 @@ async def start_scan(body: ScanBody, request: Request, p: Principal = Depends(pr
     p.need("analyst")
     st = P(request)
     async with st.node.db.sessions() as s:
-        obj = await s.get(ProtectedApp if body.target_type == "app" else Asset, body.target_id)
+        obj = await s.get(TARGET_MODELS[body.target_type], body.target_id)
     if obj is None or (p.org_id is not None and obj.org_id != p.org_id):
         raise HTTPException(404, "target not found in your organization")
+    if body.target_type == "network":
+        net = ipaddress.ip_network(obj.cidr, strict=False)
+        if net.num_addresses > MAX_DISCOVERY_HOSTS + 2:
+            raise HTTPException(400, f"network {net} is too large to sweep (max /22)")
     running = await _running_scans(st, obj.org_id)
     if running >= 3:
         raise HTTPException(429, "3 scans already running for this organization")
@@ -189,15 +195,21 @@ async def list_scans(request: Request, p: Principal = Depends(principal)):
         return {"scans": [scan_dict(x) for x in rows.all()]}
 
 
+def _scan_findings(sc: Scan):
+    """Findings that belong to a scan's target (a discovery sweep: every asset of that network)."""
+    if sc.target_type == "network":
+        ids = select(Asset.id).where(Asset.network_id == sc.target_id)
+        return (Finding.target_type == "asset") & Finding.target_id.in_(ids)
+    return (Finding.target_type == sc.target_type) & (Finding.target_id == sc.target_id)
+
+
 @router.get("/scans/{sid}")
 async def get_scan(sid: int, request: Request, p: Principal = Depends(principal)):
     async with request.app.state.node.db.sessions() as s:
         sc = await s.get(Scan, sid)
         if sc is None or (p.org_id is not None and sc.org_id != p.org_id):
             raise HTTPException(404, "not found")
-        found = (await s.execute(select(Finding).where(Finding.target_type == sc.target_type,
-                                                       Finding.target_id == sc.target_id)
-                                 .order_by(Finding.cvss.desc()))).scalars().all()
+        found = (await s.execute(select(Finding).where(_scan_findings(sc)).order_by(Finding.cvss.desc()))).scalars().all()
     return {**scan_dict(sc, lines=True), "findings": [finding_dict(f) for f in found]}
 
 
@@ -230,7 +242,7 @@ async def autofix(body: FixBody, request: Request, p: Principal = Depends(princi
             sc = await s.get(Scan, body.scan_id)
             if sc is None or (p.org_id is not None and sc.org_id != p.org_id):
                 raise HTTPException(404, "scan not found")
-            q = q.where(Finding.target_type == sc.target_type, Finding.target_id == sc.target_id)
+            q = q.where(_scan_findings(sc))
         ids = list((await s.execute(q)).scalars().all())
     if not ids:
         return {"patched": 0, "verified": 0, "patches": [], "rescans": []}
@@ -388,6 +400,62 @@ async def nftables(request: Request, p: Principal = Depends(principal)):
             out += ["  }", "}", ""]
     return Response("\n".join(out), media_type="text/plain",
                     headers={"content-disposition": "attachment; filename=aegis-policy.nft"})
+
+
+# ---------------------------------------------------------------------------- host shield (real enforcement)
+@router.get("/firewall/enforce")
+async def enforce_policy(request: Request, p: Principal = Depends(principal)):
+    """Structured policy pulled by `aegis-shield` on a real host to program nftables.
+    Contains every active IP block and every firewall rule with an IP-literal destination."""
+    p.need("superadmin")
+    node = request.app.state.node
+    now = time.time()
+    async with node.db.sessions() as s:
+        blocks = (await s.execute(select(IpBlock))).scalars().all()
+        rules = (await s.execute(select(FirewallRule))).scalars().all()
+        assets = {a.id: a for a in (await s.execute(select(Asset))).scalars().all()}
+    out_rules = []
+    for r in rules:
+        dst = assets[r.asset_id].host if r.asset_id in assets else r.dst
+        if dst not in ("", "any") and not _is_ip(dst):
+            continue  # hostnames cannot be enforced in the kernel
+        out_rules.append({"id": r.id, "action": r.action, "proto": r.proto, "port": r.port,
+                          "src": r.src or "any", "dst": dst or "any", "reason": r.reason[:120]})
+    active = sorted({b.cidr for b in blocks if b.expires_at is None or b.expires_at > now})
+    body = {"blocks": active, "rules": out_rules}
+    body["version"] = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+    return body
+
+
+class ShieldReport(BaseModel):
+    host: str = Field(max_length=80)
+    version: str = Field(max_length=32)
+    blocks: int = Field(ge=0)
+    rules: int = Field(ge=0)
+    mode: str = Field(max_length=12)  # enforce | dry-run
+    error: str = Field(default="", max_length=500)
+
+
+@router.post("/firewall/shield")
+async def shield_report(body: ShieldReport, request: Request, p: Principal = Depends(principal)):
+    p.need("superadmin")
+    prev = await _load(request, "shield:" + body.host) or {}
+    await _store(request, "shield:" + body.host, {**body.model_dump(), "seen": time.time()})
+    if prev.get("version") != body.version or prev.get("error") != body.error:
+        node = request.app.state.node
+        msg = (f"host shield {body.host}: {body.mode} {body.blocks} blocked source(s), {body.rules} rule(s)"
+               + (f" - ERROR {body.error}" if body.error else ""))
+        await node.emit("firewall", msg, severity="high" if body.error else "info",
+                        data={"shield": body.host, "version": body.version}, audit=not body.error)
+    return {"ok": True}
+
+
+@router.get("/firewall/shields")
+async def shields(request: Request, p: Principal = Depends(principal)):
+    async with request.app.state.node.db.sessions() as s:
+        rows = (await s.execute(select(Setting).where(Setting.key.like("shield:%")))).scalars().all()
+    now = time.time()
+    return {"shields": [{**r.value, "online": now - r.value.get("seen", 0) < 30} for r in rows]}
 
 
 def _is_ip(v: str) -> bool:

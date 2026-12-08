@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { alertDevice } from "../lib/device";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   Activity, Bot, Boxes, Building2, ClipboardList, FileText, FlaskConical, GraduationCap, Info, KeyRound, LayoutDashboard,
@@ -57,7 +58,10 @@ export function Shell({ children }: { children: ReactNode }) {
     const es = new EventSource("/api/events/stream" + (scope !== "all" ? `?org=${scope}` : ""));
     es.addEventListener("security", (m) => {
       const ev = JSON.parse((m as MessageEvent).data);
-      if (["high", "critical", "medium"].includes(ev.severity) && !ev.data?.scan) setAlerts((a) => [ev, ...a].slice(0, 30));
+      if (["high", "critical", "medium"].includes(ev.severity) && !ev.data?.scan) {
+        setAlerts((a) => [ev, ...a].slice(0, 30));
+        alertDevice(ev);
+      }
     });
     return () => es.close();
   }, [scope]);
@@ -73,7 +77,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const serving = cluster?.serving;
   return (
     <div className="flex h-full">
-      <aside className={`no-print fixed inset-y-0 start-0 z-40 w-72 shrink-0 border-e border-cyan-400/10 bg-ink-900/95 backdrop-blur-xl transition lg:static lg:translate-x-0 ${open ? "" : "max-lg:ltr:-translate-x-full max-lg:rtl:translate-x-full"}`}>
+      <aside className={`no-print fixed inset-y-0 start-0 z-40 w-72 shrink-0 border-e border-cyan-400/10 bg-ink-900/95 backdrop-blur-xl transition lg:static lg:translate-x-0 ${open ? "" : "max-lg:hidden"}`}>
         <div className="flex h-full flex-col">
           <div className="flex items-center gap-3 px-5 py-5">
             <Logo size={38} />

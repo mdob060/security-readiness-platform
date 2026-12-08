@@ -54,6 +54,17 @@ firefox http://127.0.0.1:8080             # login: admin / <that password>
 * Real crash test: `docker stop aegis-gw-1` → the console keeps working (served by gw-2) → `docker start aegis-gw-1`
 * Full guide with troubleshooting: [docs/KALI_SETUP.md](docs/KALI_SETUP.md). Presentation walkthrough: [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md)
 
+### As a real application
+| Goal | Command |
+|---|---|
+| Kali desktop app (menu icon, own window) | `make deb && sudo apt install ./dist/aegis_3.0.0_all.deb` → **AEGIS Sentinel** |
+| Discover and scan the devices of a real network | Networks → add your CIDR → **Discover** |
+| Enforce blocks/rules in this host's kernel (nftables) | `aegis shield on` (or `make shield`) |
+| Public HTTPS (Let's Encrypt, production mode) | `aegis public aegis.example.com you@example.com` |
+| Phones on the same Wi-Fi (HTTPS, installable PWA) | `aegis lan` |
+
+Guide: [docs/REAL_DEPLOYMENT.md](docs/REAL_DEPLOYMENT.md).
+
 **Without Docker:** `pip install -r requirements.txt && python3 scripts/run_local.py` (uses SQLite, plus HAProxy if `apt install haproxy`, else a built-in failover balancer).
 
 ## Measured results (local run, n = 20)
@@ -83,10 +94,11 @@ make e2e                                  # Playwright browser tests against the
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and answers every open question in the discussion document
 * [docs/KALI_SETUP.md](docs/KALI_SETUP.md) covers installation on Kali / VMware
+* [docs/REAL_DEPLOYMENT.md](docs/REAL_DEPLOYMENT.md) covers the desktop app, real networks, the nftables shield, internet HTTPS and the mobile app
 * [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) is a 15-minute live demo script for the defense
 * [docs/TESTING.md](docs/TESTING.md) covers the test strategy, experiments and how to reproduce the numbers
 * [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/AI_AGENT.md](docs/AI_AGENT.md)
 
 ## Scope (honest limits)
 
-This is an academic, runnable prototype, not a global CDN. It has no Anycast and cannot absorb volumetric L3/L4 DDoS; protection is at L7. The WAF rules are CRS-inspired, not CRS-sized. The scanner covers the main OWASP classes and is not a replacement for a professional penetration test. `vulnapp` is **deliberately vulnerable**: it is only reachable on an internal Docker network, through the gateways.
+This is an academic, runnable prototype, not a global CDN. It has no Anycast and cannot absorb volumetric L3/L4 DDoS: protection is at L7, plus per-host nftables enforcement (drop lists and a SYN-flood guard) through the optional shield. The WAF rules are CRS-inspired, not CRS-sized. The scanner covers the main OWASP classes and is not a replacement for a professional penetration test. `vulnapp` is **deliberately vulnerable**: it is only reachable on an internal Docker network, through the gateways.

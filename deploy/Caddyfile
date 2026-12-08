@@ -1,0 +1,23 @@
+# AEGIS public entry (docker compose --profile public up -d)
+#   AEGIS_DOMAIN=aegis.example.com  AEGIS_TLS=you@example.com   -> Let's Encrypt certificate
+#   AEGIS_DOMAIN=192.168.1.50       AEGIS_TLS=internal          -> local CA (LAN, phones on Wi-Fi)
+{
+	# clients send no SNI when the site is an IP address (LAN mode): use ours
+	default_sni {$AEGIS_DOMAIN}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$AEGIS_DOMAIN} {
+	tls {$AEGIS_TLS}
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	# HAProxy's TLS-side frontend keeps the real client IP set by Caddy
+	reverse_proxy lb:8090 {
+		flush_interval -1
+	}
+}

@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Name=AEGIS Sentinel
+Name[ar]=إيجيس — منصة الحماية
+GenericName=Zero-Trust Security Platform
+Comment=Protect organizations and their networks: 3 failover gateways, WAF, vulnerability scanner, SOC agent
+Comment[ar]=حماية المؤسسات وشبكاتها: 3 بوابات بتبديل تلقائي، جدار حماية، ماسح ثغرات، ووكيل SOC
+Exec=aegis open
+Icon=aegis
+Terminal=false
+Categories=Network;Security;System;Monitor;
+Keywords=security;firewall;waf;scanner;soc;zero-trust;kali;
+StartupWMClass=aegis
+StartupNotify=true
+Actions=Stop;Status;Shield;
+
+[Desktop Action Stop]
+Name=Stop AEGIS
+Name[ar]=إيقاف AEGIS
+Exec=aegis stop
+Terminal=true
+
+[Desktop Action Status]
+Name=Status (terminal)
+Name[ar]=الحالة
+Exec=x-terminal-emulator -e bash -c "aegis status; read -p 'Enter to close'"
+
+[Desktop Action Shield]
+Name=Enable host shield (nftables)
+Name[ar]=تفعيل درع الجهاز
+Exec=x-terminal-emulator -e bash -c "aegis shield on; read -p 'Enter to close'"
