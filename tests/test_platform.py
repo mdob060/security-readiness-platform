@@ -1,4 +1,4 @@
-"""End-to-end behaviour of the v3 platform: 3-gateway cluster, tenancy, WAF, scanner + auto-fix,
+"""End-to-end behaviour of the v4 platform: 3-gateway cluster, tenancy, WAF, scanner + auto-fix,
 SOC agent, transparency log and authentication. Everything runs in-process (see topology.py)."""
 from __future__ import annotations
 

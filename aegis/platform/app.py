@@ -18,13 +18,14 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from starlette.middleware.cors import CORSMiddleware
 
 from aegis import __version__
 from aegis.cdn.service import CdnService
 from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.settings import env_bool, env_float, env_int, env_str, parse_edges
 from aegis.db.session import Database
-from aegis.platform import api_core, api_ops, dataplane
+from aegis.platform import api_core, api_mobile, api_ops, dataplane
 from aegis.platform.agent import SOCAgent
 from aegis.platform.branding import Branding
 from aegis.platform.node import Config, Node
@@ -76,6 +77,13 @@ def create_app(cfg: Config) -> FastAPI:
                   lifespan=lifespan, docs_url="/api/docs", redoc_url=None, openapi_url="/api/openapi.json")
     app.state.node, app.state.cdn, app.state.platform = node, cdn, platform
     app.state.agent, app.state.branding = agent, branding
+
+    # The AEGIS Responder app (Capacitor: https://localhost / capacitor://localhost) calls the API
+    # cross-origin with a device bearer token - never with cookies, so credentials stay disabled.
+    app.add_middleware(CORSMiddleware, allow_origin_regex=env_str(
+        "AEGIS_MOBILE_ORIGINS", r"^(capacitor://localhost|https?://localhost(:\d+)?|https?://127\.0\.0\.1(:\d+)?)$"),
+        allow_credentials=False, allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["authorization", "content-type", "x-aegis-device-sig", "x-aegis-org"], max_age=600)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -150,6 +158,7 @@ def create_app(cfg: Config) -> FastAPI:
         return Response(out.body, status_code=out.status, headers=headers)
 
     app.include_router(api_core.router)
+    app.include_router(api_mobile.router)
     app.include_router(api_ops.router)
     app.include_router(dataplane.router)
 

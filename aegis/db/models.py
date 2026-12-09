@@ -101,6 +101,31 @@ class Session(Base):
     user_agent: Mapped[str] = mapped_column(String(200), default="")
 
 
+class MobileDevice(Base):
+    """A paired AEGIS Responder phone: bearer token (hashed) + its P-256 public key.
+    Every state-changing request from the phone must also carry an ECDSA signature made
+    with the non-extractable private key that never leaves the device (proof of possession)."""
+    __tablename__ = "mobile_devices"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80), default="phone")
+    platform: Mapped[str] = mapped_column(String(20), default="android")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    public_key: Mapped[str] = mapped_column(Text, default="")  # SPKI, base64
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    last_seen: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_ip: Mapped[str] = mapped_column(String(64), default="")
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class PairingCode(Base):
+    __tablename__ = "pairing_codes"
+    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    expires_at: Mapped[float] = mapped_column(Float)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class LoginGuard(Base):
     """Brute-force counters, shared by every gateway node."""
     __tablename__ = "login_guard"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Build dist/aegis_<version>_all.deb: AEGIS Sentinel as a Kali/Debian desktop application.
 #   bash packaging/build_deb.sh
-#   sudo apt install ./dist/aegis_3.0.0_all.deb
+#   sudo apt install ./dist/aegis_4.0.0_all.deb
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="${VERSION:-3.0.0}"
+VER="${VERSION:-4.0.0}"
 OUT="$ROOT/dist"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT

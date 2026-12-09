@@ -77,7 +77,7 @@ code_stamp() {  # changes whenever the packaged code changes (=> image rebuild)
 }
 build_flag() {
   local now; now="$(code_stamp)"
-  if [ "$(cat "$HOME_DIR/.build-stamp" 2>/dev/null)" != "$now" ] || ! "${SUDO[@]}" docker image inspect aegis:3.0.0 >/dev/null 2>&1; then
+  if [ "$(cat "$HOME_DIR/.build-stamp" 2>/dev/null)" != "$now" ] || ! "${SUDO[@]}" docker image inspect aegis:4.0.0 >/dev/null 2>&1; then
     echo "--build"
   fi
 }

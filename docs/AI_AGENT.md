@@ -39,13 +39,13 @@ Administrators can talk to it (Arabic or English) on the **AI Agent** page.
 | `ANTHROPIC_API_KEY` | – | enables the Claude brain |
 | `AEGIS_AGENT_MODEL` | `claude-opus-5-5` | Claude model id |
 
-## API (v3, behind every gateway)
+## API (behind every gateway)
 `GET /api/agent` (status, autonomy, pending approvals) · `GET|POST|DELETE /api/agent/chat` ·
 `POST /api/agent/actions/{id}/{approve|reject}` · `POST /api/agent/autonomy` · `POST /api/agent/tick`
 
 All calls need a session cookie + `X-CSRF-Token`; approvals and autonomy are admin-only and tenant-scoped.
 
-## v3 playbooks
+## Playbooks
 * **Attack burst** – ≥ N WAF blocks from one IP in a short window → block the IP for 30 min on *all three gateways*
   (shared through the database). Scanner traffic (`data.scan`) is never counted, so the platform never blocks itself.
 * **Gateway failure** – a `failover` event opens an incident with the old/new leader and the fencing term.

@@ -1,4 +1,4 @@
-# AEGIS v3: Zero-Trust Multi-CDN & Multi-Tenant Security Platform
+# AEGIS v4: Zero-Trust Multi-CDN & Multi-Tenant Security Platform
 
 **Graduation project 2027.** Student: **Mohamed Ahmed Ammar Dob** (محمد أحمد عمار الدب), ID 0121231123886.
 
@@ -57,7 +57,7 @@ firefox http://127.0.0.1:8080             # login: admin / <that password>
 ### As a real application
 | Goal | Command |
 |---|---|
-| Kali desktop app (menu icon, own window) | `make deb && sudo apt install ./dist/aegis_3.0.0_all.deb` → **AEGIS Sentinel** |
+| Kali desktop app (menu icon, own window) | `make deb && sudo apt install ./dist/aegis_4.0.0_all.deb` → **AEGIS Sentinel** |
 | Discover and scan the devices of a real network | Networks → add your CIDR → **Discover** |
 | Enforce blocks/rules in this host's kernel (nftables) | `aegis shield on` (or `make shield`) |
 | Public HTTPS (Let's Encrypt, production mode) | `aegis public aegis.example.com you@example.com` |

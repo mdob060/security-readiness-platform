@@ -1,14 +1,19 @@
 """Request authentication & tenant scoping."""
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import time
 from dataclasses import dataclass
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 
-from aegis.db.models import Organization, Session, User
+from aegis.db.models import MobileDevice, Organization, Session, User
 from aegis.platform.agent import Ctx
 from aegis.platform.security import COOKIE, RANK, SESSION_IDLE, SESSION_MAX, token_hash
 
@@ -20,6 +25,7 @@ class Principal:
     role: str
     org_id: int | None  # the tenant the request is scoped to (None = all tenants)
     home_org: int | None  # the user's own organization
+    device_id: int | None = None  # set when the request comes from a paired mobile device
 
     @property
     def rank(self) -> int:
@@ -48,8 +54,11 @@ def client_ip(request: Request) -> str:
 async def principal(request: Request) -> Principal:
     node = request.app.state.node
     token = request.headers.get("x-aegis-admin-token")
+    bearer = request.headers.get("authorization", "")
     if token and node.cfg.admin_token and hmac.compare_digest(token, node.cfg.admin_token):
         p = Principal(None, "automation", "superadmin", None, None)
+    elif bearer.startswith("Bearer aegm_"):
+        p = await _device_principal(request, bearer[7:])
     else:
         raw = request.cookies.get(COOKIE)
         if not raw:
@@ -80,3 +89,56 @@ async def principal(request: Request) -> Principal:
                 raise HTTPException(404, "unknown organization")
             p.org_id = org.id
     return p
+
+
+# ---------------------------------------------------------------------------- paired mobile devices
+SIG_WINDOW_S = 120
+
+
+def device_signing_string(method: str, path: str, ts: str, body: bytes) -> bytes:
+    return f"{method.upper()}\n{path}\n{ts}\n{hashlib.sha256(body).hexdigest()}".encode()
+
+
+def verify_device_signature(public_key_b64: str, header: str, method: str, path: str, body: bytes) -> str | None:
+    """Check `x-aegis-device-sig: t=<unix>;sig=<base64 ECDSA P-256 (IEEE P1363 r||s)>`. Returns an error or None."""
+    try:
+        parts = dict(x.split("=", 1) for x in header.split(";") if "=" in x)
+        ts, sig = parts["t"].strip(), base64.b64decode(parts["sig"].strip())
+    except (KeyError, ValueError):
+        return "device signature required"
+    if not ts.isdigit() or abs(time.time() - int(ts)) > SIG_WINDOW_S:
+        return "device signature expired"
+    if len(sig) != 64:
+        return "bad device signature"
+    try:
+        key = serialization.load_der_public_key(base64.b64decode(public_key_b64))
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            return "bad device key"
+        der = utils.encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big"))
+        key.verify(der, device_signing_string(method, path, ts, body), ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ValueError):
+        return "bad device signature"
+    return None
+
+
+async def _device_principal(request: Request, raw: str) -> Principal:
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        dev = await s.scalar(select(MobileDevice).where(MobileDevice.token_hash == token_hash(raw)))
+        user = await s.get(User, dev.user_id) if dev else None
+    if not dev or dev.revoked or not user or not user.active:
+        raise HTTPException(401, "device not paired or revoked")
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        body = await request.body()
+        err = verify_device_signature(dev.public_key, request.headers.get("x-aegis-device-sig", ""),
+                                      request.method, request.url.path, body)
+        if err:
+            raise HTTPException(401, err)
+    now = time.time()
+    if not dev.last_seen or now - dev.last_seen > 30:
+        async with node.db.write_lock:
+            async with node.db.sessions() as s, s.begin():
+                row = await s.get(MobileDevice, dev.id)
+                if row:
+                    row.last_seen, row.last_ip = now, client_ip(request)[:64]
+    return Principal(user, user.username, user.role, user.org_id, user.org_id, device_id=dev.id)

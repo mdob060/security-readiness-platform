@@ -110,7 +110,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <div className="border-t border-white/5 p-4 text-[11px] text-slate-500">
             <div className="flex items-center justify-between">
               <span>{tr("تخدمك البوابة", "Served by")}: <b className="text-cyan-300">{me?.node}</b></span>
-              <span className="mono">v3.0</span>
+              <span className="mono">v4.0</span>
             </div>
           </div>
         </div>

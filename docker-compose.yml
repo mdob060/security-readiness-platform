@@ -1,4 +1,4 @@
-# AEGIS v3 - zero-trust multi-CDN + multi-tenant security platform
+# AEGIS v4 - zero-trust multi-CDN + multi-tenant security platform
 #
 #   browser --127.0.0.1:8080--> HAProxy (lb) --> gw-1 (active)
 #                                             \-> gw-2 (standby 1)   all three share
@@ -18,7 +18,7 @@
 #   docker compose --profile public up -d          # + HTTPS on AEGIS_DOMAIN (Caddy, ports 80/443)
 
 x-hardening: &hardening
-  image: aegis:3.0.0
+  image: aegis:4.0.0
   user: "${LOCAL_UID:-10001}:${LOCAL_GID:-10001}"
   read_only: true
   tmpfs: [/tmp]

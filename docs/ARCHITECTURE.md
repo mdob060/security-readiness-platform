@@ -1,4 +1,4 @@
-# AEGIS v3: Architecture and answers to the open questions in the discussion document
+# AEGIS v4: Architecture and answers to the open questions in the discussion document
 
 ## 1. Components
 

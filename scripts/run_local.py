@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the whole AEGIS v3 topology locally WITHOUT Docker (one process per service).
+"""Run the whole AEGIS v4 topology locally WITHOUT Docker (one process per service).
 
     python3 scripts/run_local.py               # platform on http://127.0.0.1:8080
     python3 scripts/run_local.py --gateways 3 --port 8080

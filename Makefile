@@ -1,4 +1,4 @@
-# AEGIS v3 - common tasks. Use `make help`.
+# AEGIS v4 - common tasks. Use `make help`.
 PY ?= python3
 VENV ?= .venv
 BIN := $(VENV)/bin
@@ -78,5 +78,5 @@ public:          ## HTTPS with Caddy: make public DOMAIN=aegis.example.com EMAIL
 	@test -n "$(DOMAIN)" || (echo "usage: make public DOMAIN=... [EMAIL=...]"; exit 1)
 	AEGIS_DOMAIN=$(DOMAIN) AEGIS_TLS=$(or $(EMAIL),internal) AEGIS_SECURE_COOKIES=true $(COMPOSE) --profile public up -d --build
 
-deb:             ## build dist/aegis_3.0.0_all.deb (desktop app for Kali / Debian)
+deb:             ## build dist/aegis_4.0.0_all.deb (desktop app for Kali / Debian)
 	bash packaging/build_deb.sh

@@ -4,7 +4,7 @@
 
 | الهدف | الأمر |
 |---|---|
-| تطبيق سطح مكتب على Kali (أيقونة في القائمة) | `sudo apt install ./aegis_3.0.0_all.deb` ثم افتح **AEGIS Sentinel** |
+| تطبيق سطح مكتب على Kali (أيقونة في القائمة) | `sudo apt install ./aegis_4.0.0_all.deb` ثم افتح **AEGIS Sentinel** |
 | اكتشاف أجهزة شبكتك الحقيقية وفحصها | صفحة **الشبكات** ← شبكة جديدة بعنوان شبكتك ← **اكتشاف الأجهزة** |
 | تطبيق الحظر في نواة الجهاز (جدار ناري حقيقي) | `aegis shield on` |
 | تشغيله على الإنترنت بـ HTTPS | `aegis public aegis.example.com you@example.com` |
@@ -18,7 +18,7 @@
 ```bash
 sudo apt update
 sudo apt install -y docker.io docker-compose-plugin     # مرة واحدة
-sudo apt install ./aegis_3.0.0_all.deb
+sudo apt install ./aegis_4.0.0_all.deb
 ```
 أثناء التثبيت يُضاف حسابك إلى مجموعة `docker`. **سجّل الخروج ثم الدخول مرة واحدة** بعد التثبيت.
 
@@ -44,7 +44,7 @@ aegis update          إعادة البناء بعد تحديث الحزمة
 ```
 البيانات والمفاتيح تُحفظ في `~/.local/share/aegis`، ولا تُحذف عند تحديث الحزمة.
 
-> إذا لم تكن لديك الحزمة، فمن ملف zip يكفي: `make deb` ثم ثبّت الملف الناتج `dist/aegis_3.0.0_all.deb`.
+> إذا لم تكن لديك الحزمة، فمن ملف zip يكفي: `make deb` ثم ثبّت الملف الناتج `dist/aegis_4.0.0_all.deb`.
 
 ---
 
