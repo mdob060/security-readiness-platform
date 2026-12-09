@@ -166,7 +166,7 @@ async def summary(request: Request, p: Principal = Depends(principal)):
 async def feed(request: Request, after: int = 0, p: Principal = Depends(principal)):
     """Incremental live feed (polling-friendly: works through any proxy and on mobile networks)."""
     async with request.app.state.node.db.sessions() as s:
-        q = select(Event).where(Event.id > after, Event.severity.in_(("medium", "high", "critical")))
+        q = select(Event).where(Event.id > after, Event.severity.in_(("low", "medium", "high", "critical")))
         if p.org_id is not None:
             q = q.where(Event.org_id == p.org_id)
         if after == 0:
