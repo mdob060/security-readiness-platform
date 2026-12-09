@@ -51,7 +51,8 @@ $SUDO nft list table inet aegis_shield >/dev/null 2>&1 && { ask "Delete leftover
 
 c "== 3) Old folders, zips, debs and APKs (searched in \$HOME, /opt, /tmp)"
 mapfile -t FOUND < <(find "$HOME" /opt /tmp -maxdepth 4 \( -iname 'security-readiness*' -o -iname 'aegis_*.deb' -o -iname 'aegis-v*.zip' \
-  -o -iname 'AEGIS*.zip' -o -iname 'AEGIS-Responder*.apk' -o -path "$HOME/.local/share/aegis" \) 2>/dev/null \
+  -o -iname 'AEGIS*.zip' -o -iname 'AEGIS-Responder*.apk' -o -path "$HOME/.local/share/aegis" \) \
+  ! -iname '*4.0.0*' ! -iname 'AEGIS-v4*' 2>/dev/null \
   | while read -r f; do r=$(readlink -f "$f"); [[ "$r" == "$KEEP" || "$r" == "$KEEP"/* || "$KEEP" == "$r"/* ]] || echo "$r"; done | sort -u)
 if ((${#FOUND[@]})); then
   printf '   %s\n' "${FOUND[@]}"
