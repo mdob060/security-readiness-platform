@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { BellRing, Download, KeyRound, MonitorSmartphone, ShieldCheck, Smartphone, UserCircle } from "lucide-react";
+import { BellRing, Download, KeyRound, MonitorSmartphone, QrCode, ShieldCheck, Smartphone, Trash2, UserCircle } from "lucide-react";
+import QRCode from "qrcode";
 import { canInstall, disableNotify, enableNotify, install, isStandalone, notifyEnabled, notifySupported, onInstallChange } from "../lib/device";
 import { useI18n, useMe, useToast } from "../lib/hooks";
-import { post } from "../lib/api";
+import { ago, api, del, post } from "../lib/api";
 import { Badge, Card, Field, PageHeader } from "../components/ui";
 
 export default function Account() {
@@ -73,6 +74,7 @@ export default function Account() {
             <button className="btn-primary" onClick={changePw}>{tr("تغيير", "Change")}</button>
           </div>
         </Card>
+        <PairPhoneCard />
         <DeviceCard />
       </div>
     </div>
@@ -119,6 +121,99 @@ function DeviceCard() {
                 else toast(tr("رفض المتصفح الإذن", "Permission denied"), "err");
               }}><BellRing size={15} /> {tr("تفعيل التنبيهات", "Enable alerts")}</button>}
         </div>
+      </div>
+    </Card>
+  );
+}
+
+type MobileDevice = { id: number; name: string; platform: string; created_at: number; last_seen: number | null; last_ip: string | null; revoked: boolean };
+
+/** Pair the AEGIS Responder mobile app: one-time QR (5 min), device-bound key, revocable from here. */
+function PairPhoneCard() {
+  const { tr } = useI18n();
+  const toast = useToast();
+  const [pair, setPair] = useState<{ code: string; expires_at: number; url: string } | null>(null);
+  const [url, setUrl] = useState("");
+  const [qr, setQr] = useState("");
+  const [left, setLeft] = useState(0);
+  const [devices, setDevices] = useState<MobileDevice[]>([]);
+  const load = () => api<{ devices: MobileDevice[] }>("/api/mobile/devices").then((d) => setDevices(d.devices.filter((x) => !x.revoked))).catch(() => undefined);
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 5000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (!pair) return;
+    const t = setInterval(() => {
+      const l = Math.max(0, Math.round(pair.expires_at - Date.now() / 1000));
+      setLeft(l);
+      if (!l) setPair(null);
+    }, 500);
+    return () => clearInterval(t);
+  }, [pair]);
+  useEffect(() => {
+    if (!pair) return setQr("");
+    const text = `aegis://pair?u=${encodeURIComponent(url.replace(/\/+$/, ""))}&c=${pair.code}`;
+    QRCode.toDataURL(text, { margin: 1, width: 240, color: { dark: "#0b1220", light: "#ffffff" }, errorCorrectionLevel: "M" }).then(setQr);
+  }, [pair, url]);
+
+  const start = async () => {
+    try {
+      const r = await post<{ code: string; expires_at: number; url: string }>("/api/mobile/pair/start");
+      setPair(r);
+      setUrl(r.url);
+    } catch (e: any) {
+      toast(e.message, "err");
+    }
+  };
+  const revoke = async (id: number) => {
+    await del(`/api/mobile/devices/${id}`);
+    toast(tr("تم إلغاء الجهاز", "Device revoked"), "ok");
+    load();
+  };
+  const local = /\/\/(localhost|127\.)/.test(url);
+
+  return (
+    <Card title={tr("ربط تطبيق الجوال AEGIS Responder", "Pair the AEGIS Responder mobile app")} icon={<QrCode size={16} />} className="lg:col-span-2">
+      <div className="grid gap-5 md:grid-cols-2">
+        <div className="space-y-3">
+          <p className="text-xs text-slate-400">{tr(
+            "تطبيق الجوال منفصل ومخصّص للاستجابة الميدانية: تنبيهات فورية، موافقة على قرارات الوكيل، حظر IP، وإغلاق طوارئ. كل أمر منه موقّع بمفتاح P-256 لا يغادر الجوال.",
+            "The mobile app is a separate on-call product: instant alerts, agent approvals, IP blocking and emergency lockdown. Every command is signed by a P-256 key that never leaves the phone.")}</p>
+          {!pair ? (
+            <button className="btn-primary" onClick={start}><QrCode size={15} /> {tr("إنشاء رمز ربط", "Create pairing code")}</button>
+          ) : (
+            <>
+              <Field label={tr("عنوان البوابة كما يراه الجوال", "Gateway URL as the phone sees it")}>
+                <input className="input" dir="ltr" value={url} onChange={(e) => setUrl(e.target.value)} />
+              </Field>
+              {local && <p className="text-xs text-amber-300/90">{tr(
+                "هذا عنوان محلي لن يصل إليه الجوال: استبدله بعنوان الجهاز على الشبكة (مثل http://192.168.1.10:8080) أو بالنطاق العام.",
+                "That is a local address the phone cannot reach: use this machine's LAN address (e.g. http://192.168.1.10:8080) or the public domain.")}</p>}
+              <div className="text-sm">{tr("الرمز", "Code")}: <code className="text-cyan-300 tracking-widest">{pair.code}</code>
+                <span className="text-xs text-slate-500"> · {tr("ينتهي خلال", "expires in")} {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span></div>
+            </>
+          )}
+        </div>
+        <div className="flex items-center justify-center">
+          {qr ? <img src={qr} alt="pairing QR" className="rounded-xl bg-white p-2 size-56" />
+            : <div className="size-56 rounded-xl border border-dashed border-slate-700 grid place-items-center text-slate-600"><QrCode size={48} /></div>}
+        </div>
+      </div>
+      <div className="mt-5">
+        <div className="text-sm text-white mb-2 flex items-center gap-2"><Smartphone size={15} />{tr("الأجهزة المرتبطة", "Paired devices")} <Badge>{devices.length}</Badge></div>
+        {devices.length === 0 ? <p className="text-xs text-slate-500">{tr("لا توجد أجهزة", "No devices yet")}</p> : (
+          <ul className="divide-y divide-slate-800">
+            {devices.map((d) => (
+              <li key={d.id} className="flex items-center justify-between py-2 text-sm">
+                <div><div className="text-white">{d.name} <span className="text-xs text-slate-500">({d.platform})</span></div>
+                  <div className="text-xs text-slate-500">{tr("آخر ظهور", "Last seen")}: {d.last_seen ? ago(d.last_seen) : "-"} {d.last_ip && `· ${d.last_ip}`}</div></div>
+                <button className="btn-ghost text-red-300" onClick={() => revoke(d.id)}><Trash2 size={14} /> {tr("إلغاء", "Revoke")}</button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </Card>
   );

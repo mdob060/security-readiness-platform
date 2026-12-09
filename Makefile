@@ -7,7 +7,7 @@ URL ?= http://127.0.0.1:8080
 export LOCAL_UID := $(shell id -u)
 export LOCAL_GID := $(shell id -g)
 
-.PHONY: help venv keys test lint run up down ps logs password monitoring drill restore bench bench-local e2e web rotate clean shield public deb
+.PHONY: help venv keys test lint run up down ps logs password monitoring drill restore bench bench-local e2e web rotate clean shield public deb apk apk-release mobile-dev clean-old
 
 help:            ## show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -80,3 +80,15 @@ public:          ## HTTPS with Caddy: make public DOMAIN=aegis.example.com EMAIL
 
 deb:             ## build dist/aegis_4.0.0_all.deb (desktop app for Kali / Debian)
 	bash packaging/build_deb.sh
+
+apk:             ## build the AEGIS Responder Android app -> dist/AEGIS-Responder-4.0.0-debug.apk
+	bash mobile/build-apk.sh
+
+apk-release:     ## signed release APK (keystore created once in ~/.aegis)
+	bash mobile/build-apk.sh --release
+
+mobile-dev:      ## run the mobile app UI in a browser at :5175 (pair it with the console QR/code)
+	cd mobile \&\& npm install \&\& npx vite --host --port 5175
+
+clean-old:       ## remove OLD AEGIS versions from this machine (Docker, .deb, folders) - asks first
+	bash scripts/clean_old_versions.sh

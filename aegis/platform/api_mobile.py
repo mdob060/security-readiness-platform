@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import secrets
 import time
+from urllib.parse import quote
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -60,7 +61,7 @@ async def pair_start(request: Request, p: Principal = Depends(principal)):
     await node.audit(p.username, "mobile_pair_start")
     url = _base_url(request)
     return {"code": code, "expires_at": expires, "url": url,
-            "qr": f"aegis://pair?u={url}&c={code}"}
+            "qr": f"aegis://pair?u={quote(url, safe='')}&c={code}"}
 
 
 class PairBody(BaseModel):

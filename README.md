@@ -62,6 +62,17 @@ firefox http://127.0.0.1:8080             # login: admin / <that password>
 | Enforce blocks/rules in this host's kernel (nftables) | `aegis shield on` (or `make shield`) |
 | Public HTTPS (Let's Encrypt, production mode) | `aegis public aegis.example.com you@example.com` |
 | Phones on the same Wi-Fi (HTTPS, installable PWA) | `aegis lan` |
+| **Mobile app AEGIS Responder** (separate Android app, APK) | `make apk` → pair from Account → *Pair the mobile app* |
+| Remove every old AEGIS version from Kali | `make clean-old` |
+
+### Two separate apps
+* **AEGIS Console (web, `web/`)**: the full SOC/admin workstation. It covers multi-tenancy, the scanner with auto-fix, network discovery, the zero-trust firewall, the 3-gateway cluster, the AI agent and audit.
+* **AEGIS Responder (mobile, `mobile/`)**: an on-call Android app built with Capacitor. It provides live alerts, agent approvals, IP blocking and a hold-to-engage emergency lockdown.
+  * Pairing is done with a one-time QR code.
+  * Every command is signed by a non-extractable P-256 device key.
+  * It also has a biometric lock and instant revocation.
+
+  Guide: [docs/APPS.md](docs/APPS.md).
 
 Guide: [docs/REAL_DEPLOYMENT.md](docs/REAL_DEPLOYMENT.md).
 
@@ -94,6 +105,7 @@ make e2e                                  # Playwright browser tests against the
 
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design and answers every open question in the discussion document
 * [docs/KALI_SETUP.md](docs/KALI_SETUP.md) covers installation on Kali / VMware
+* [docs/APPS.md](docs/APPS.md) describes the web app vs the mobile app: features, security, APK build and cleanup of old versions
 * [docs/REAL_DEPLOYMENT.md](docs/REAL_DEPLOYMENT.md) covers the desktop app, real networks, the nftables shield, internet HTTPS and the mobile app
 * [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) is a 15-minute live demo script for the defense
 * [docs/TESTING.md](docs/TESTING.md) covers the test strategy, experiments and how to reproduce the numbers

@@ -17,7 +17,7 @@ mkdir -p "$PKG/DEBIAN" "$PKG/opt/aegis" "$PKG/usr/bin" "$PKG/usr/share/applicati
 # application files: everything git tracks (+ new files), never keys/data/.env/node_modules
 cd "$ROOT"
 git ls-files -co --exclude-standard -z \
-  | grep -zvE '^(keys/|data/|results/|dist/|\.env|web/node_modules/|tests/e2e/.*\.png)' \
+  | grep -zvE '^(keys/|data/|results/|dist/|\.env|web/node_modules/|mobile/|\.github/|tests/e2e/.*\.png)' \
   | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done \
   | xargs -0 tar -cf - | tar -C "$PKG/opt/aegis" -xf -
 find "$PKG/opt/aegis" -name __pycache__ -prune -exec rm -rf {} +
