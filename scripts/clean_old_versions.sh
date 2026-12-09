@@ -21,7 +21,7 @@ fi
 c "== 1) Docker containers / images / volumes / networks of old AEGIS versions"
 if [[ -n $DOCKER ]]; then
   CT=$($DOCKER ps -a --format '{{.ID}} {{.Names}} {{.Image}}' | grep -Ei 'aegis|security-readiness' || true)
-  IM=$($DOCKER images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -Ei '^(aegis|security-readiness)' || true)
+  IM=$($DOCKER images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | grep -Ei '^(aegis|security-readiness)' | grep -v ':4\.0\.0 ' || true)
   VO=$($DOCKER volume ls --format '{{.Name}}' | grep -Ei 'aegis|security-readiness' || true)
   NE=$($DOCKER network ls --format '{{.Name}}' | grep -Ei 'aegis|security-readiness' || true)
   printf 'containers:\n%s\nimages:\n%s\nvolumes:\n%s\nnetworks:\n%s\n' "${CT:-  -}" "${IM:-  -}" "${VO:-  -}" "${NE:-  -}"
@@ -29,7 +29,7 @@ if [[ -n $DOCKER ]]; then
     [[ -n $CT ]] && $DOCKER rm -f $(awk '{print $1}' <<<"$CT") >/dev/null
     [[ -n $VO ]] && $DOCKER volume rm -f $VO >/dev/null
     [[ -n $NE ]] && $DOCKER network rm $NE >/dev/null 2>&1
-    [[ -n $IM ]] && $DOCKER rmi -f $(awk '{print $2}' <<<"$IM") >/dev/null
+    [[ -n $IM ]] && $DOCKER rmi $(awk '{print $1}' <<<"$IM") >/dev/null
     $DOCKER image prune -f >/dev/null
     echo "   removed."
   fi
