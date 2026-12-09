@@ -7,6 +7,7 @@
 #   aegis public <domain> <email>   HTTPS on the internet (Let's Encrypt), production mode
 #   aegis lan                       HTTPS on this machine's LAN IP (phones on the same Wi-Fi)
 #   aegis local                     back to local-only lab mode
+#   aegis verify                    live check that every part works (PASS/FAIL report)
 #   aegis update | uninstall-data
 set -euo pipefail
 
@@ -180,6 +181,7 @@ case "$cmd" in
     env_set AEGIS_LAB_MODE true; env_set AEGIS_SEED_DEMO true; env_set AEGIS_SECURE_COOKIES false
     docker_access; compose --profile public stop caddy 2>/dev/null || true; compose up -d; say "local mode: $URL" ;;
   update)    docker_access; sync_home; compose $(profiles) up -d --build; mark_built; say "updated" ;;
+  verify)    python3 "$HOME_DIR/scripts/verify.py" --password "$(cat "$HOME_DIR/data/initial_admin_password.txt" 2>/dev/null)" "$@" ;;
   uninstall-data)
     read -r -p "Delete ALL AEGIS data, keys and the database in $HOME_DIR? [y/N] " a
     [ "$a" = "y" ] || exit 0

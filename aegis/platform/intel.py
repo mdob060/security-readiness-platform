@@ -13,6 +13,8 @@ ATTACK = {
     "T1565.002": "Transmitted Data Manipulation",
     "T1083": "File and Directory Discovery",
     "T1552.001": "Credentials In Files",
+    "T1552.005": "Cloud Instance Metadata API",
+    "T1203": "Exploitation for Client Execution",
     "T1059": "Command and Scripting Interpreter",
     "T1046": "Network Service Discovery",
     "T1021": "Remote Services",

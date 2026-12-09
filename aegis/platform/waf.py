@@ -48,6 +48,11 @@ SIGNATURES: list[Signature] = [
     Signature("930100", "traversal", _rx(r"(\.\./|\.\.\\|%2e%2e(%2f|/|%5c))"), "high", "T1083", ("args", "path")),
     Signature("930120", "traversal", _rx(r"(/etc/(passwd|shadow|hosts)|c:\\windows\\|boot\.ini)"), "high", "T1083", ("args", "path")),
     Signature("932100", "cmdi", _rx(r"(;|\|\||&&|\||`|\$\()\s*(id|whoami|uname|cat|ls|wget|curl|nc|bash|sh|ping)\b"), "critical", "T1059"),
+    # Log4Shell (CVE-2021-44228) incl. nested-lookup obfuscation: ${jndi:..}, ${${lower:j}ndi:..}, ${env:..}
+    Signature("944150", "log4shell", _rx(r"\$\{\s*(jndi\s*:|\$\{|(lower|upper|env|sys|java|date|base64|main|ctx)\s*:)"), "critical", "T1190", ("args", "path", "ua")),
+    Signature("934110", "ssrf", _rx(r"(169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200|\b(gopher|dict|file|ldap|tftp)://)"), "high", "T1552.005"),
+    Signature("934130", "ssti", _rx(r"(\{\{[^}]{0,80}(__class__|__globals__|config|self\.|\d+\s*\*\s*\d+)[^}]{0,80}\}\})|(\$\{\s*\d+\s*\*\s*\d+\s*\})|(<%=?[^%]{0,80}%>)"), "high", "T1203"),
+    Signature("933100", "code_injection", _rx(r"(<\?php|\b(phpinfo|system|passthru|shell_exec|assert)\s*\(|<!ENTITY\s+\S+\s+SYSTEM)"), "critical", "T1059"),
     Signature("913100", "scanner", _rx(r"(sqlmap|nikto|nmap|masscan|acunetix|nessus|dirbuster|gobuster|wpscan|nuclei)"), "medium", "T1595.002", ("ua",)),
     Signature("930130", "sensitive_file", _rx(r"(^|/)(\.env|\.git/|\.svn/|\.htpasswd|wp-config\.php|backup\.(sql|zip|tar)|id_rsa)"), "high", "T1552.001", ("path",)),
 ]

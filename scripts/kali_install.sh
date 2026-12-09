@@ -54,14 +54,19 @@ sudo docker compose up --build -d
 
 c "Waiting for the platform"
 for i in $(seq 1 90); do
-  curl -fs http://127.0.0.1:8080/api/cluster/ping >/dev/null 2>&1 && break; sleep 2
+  curl -fs --noproxy '*' http://127.0.0.1:8080/api/cluster/ping >/dev/null 2>&1 && break; sleep 2
 done
-curl -fs http://127.0.0.1:8080/api/cluster/ping >/dev/null || { sudo docker compose ps; die "Not up yet - check: sudo docker compose logs gw-1"; }
+curl -fs --noproxy '*' http://127.0.0.1:8080/api/cluster/ping >/dev/null || { sudo docker compose ps; die "Not up yet - check: sudo docker compose logs gw-1"; }
 for i in $(seq 1 30); do [[ -s data/initial_admin_password.txt ]] && break; sleep 1; done
 PASS=$(sudo cat data/initial_admin_password.txt 2>/dev/null || sudo docker compose logs gw-1 | grep -m1 "initial superadmin" || true)
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 
 sudo docker compose ps --format 'table {{.Name}}\t{{.Status}}'
+
+c "Live verification: testing every part of the running platform"
+sleep 5
+VERIFY="see results/"
+if python3 scripts/verify.py --password "$PASS"; then VERIFY="ALL CHECKS PASSED"; else VERIFY="some checks failed - see results/verify-*.md"; fi
 cat <<EOF
 
 =====================================================================
@@ -70,10 +75,12 @@ cat <<EOF
   Username:  admin
   Password:  $PASS
   Folder:    $DEST
+  Self-test: $VERIFY
 ---------------------------------------------------------------------
   Stop:          cd $DEST && sudo docker compose down
   Start again:   cd $DEST && sudo docker compose up -d
   Failover demo: cd $DEST && make drill   (then: make restore)
+  Test again:    cd $DEST && make verify
   Android APK:   cd $DEST && make apk
 =====================================================================
 EOF
