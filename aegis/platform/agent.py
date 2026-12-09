@@ -537,6 +537,10 @@ class SOCAgent:
         for org_id, ip, data in recent:
             if (data or {}).get("scan"):  # our own authorised scanner is not an attacker
                 continue
+            if (data or {}).get("category") == "ip_block":
+                # already-contained traffic is not a NEW attack: counting it would make a block renew itself
+                # forever (and open a new incident) once an analyst lifts it
+                continue
             counts[(org_id, ip)] = counts.get((org_id, ip), 0) + 1
         for (org_id, ip), n in counts.items():
             if n < BURST_THRESHOLD or not ip:

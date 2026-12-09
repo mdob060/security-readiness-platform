@@ -251,6 +251,23 @@ async def test_agent_blocks_attack_burst(L, admin):
     await L.node(0).refresh_cache(force=True)
     r = await attacker.get(app["public_path"] + "products?id=1")
     assert r.status_code == 403
+    # two minutes later an analyst lifts the block: requests that were only denied BY the block list must not
+    # count as a new attack burst (otherwise the block renews itself forever and spawns a new incident each time)
+    from sqlalchemy import update
+
+    from aegis.db.models import Event
+    async with L.node(0).db.sessions() as s, s.begin():
+        await s.execute(update(Event).where(Event.source_ip == "203.0.113.99").values(ts=Event.ts - 120))
+    for _ in range(10):
+        await attacker.get(app["public_path"] + "products?id=1")  # benign, denied by the block list
+    n_inc = len((await admin.get("/api/incidents")).json()["incidents"])
+    for b in (await admin.get("/api/waf")).json()["blocks"]:
+        if b["cidr"] == "203.0.113.99/32":
+            await admin.delete(f"/api/waf/blocks/{b['id']}")
+    await ticks(L, 1)
+    await L.gw.state.agent.tick()
+    assert not any(b["cidr"] == "203.0.113.99/32" for b in (await admin.get("/api/waf")).json()["blocks"])
+    assert len((await admin.get("/api/incidents")).json()["incidents"]) == n_inc
     await attacker.aclose()
 
 

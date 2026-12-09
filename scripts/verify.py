@@ -161,8 +161,27 @@ class Verifier:
         return [b for b in (w or {}).get("blocks", []) if ip and b["cidr"] in (ip, f"{ip}/32", f"{ip}/128")]
 
     def _unblock_self(self):
-        for b in self._self_blocks():  # only blocks on the verifier's own address, never real attackers
+        """Undo the containment the agent applied to THIS verifier's own address (never real attackers)."""
+        ip = self.ctx.get("my_ip")
+        if not ip:
+            return
+        s, inc, _ = self.c.get("/api/incidents?status=open")
+        for i in (inc or {}).get("incidents", []):
+            if ip in i.get("title", ""):
+                self.c.post(f"/api/incidents/{i['id']}/resolve")
+        for b in self._self_blocks():
             self.c.req("DELETE", f"/api/waf/blocks/{b['id']}")
+
+    def _benign_ok(self, path: str) -> int:
+        """Benign request status; if an earlier run left this host contained, wait out the 60 s playbook window."""
+        waited = 0
+        while True:
+            s, _, _ = self.c.get(path, cookies=False)
+            if s != 403 or waited >= 90:
+                return s
+            self._unblock_self()
+            time.sleep(5)
+            waited += 5
 
     def cluster(self):
         def ok():
@@ -196,7 +215,7 @@ class Verifier:
         try:
             time.sleep(2.5)  # cache refresh on every gateway
             base = app["public_path"]
-            s, _, _ = self.c.get(base, cookies=False)
+            s = self._benign_ok(base)
             expect(s == 200, f"benign request blocked ({s})")
             attacks = {"SQLi": "?q=' OR 1=1--", "XSS": "?q=<script>alert(1)</script>",
                        "Path traversal": "?f=../../../../etc/passwd", "Command injection": "?cmd=;cat /etc/shadow",
