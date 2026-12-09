@@ -41,13 +41,42 @@
 
 ## Quick start (Kali Linux + Docker)
 
+**One command.** Put `kali_install.sh` and `AEGIS-v4.0.0-source.zip` in `~/Downloads`, then run:
 ```bash
-unzip aegis-kali-full.zip && cd aegis
+cd ~/Downloads && bash kali_install.sh
+```
+The script does the whole setup:
+1. Installs Docker and Compose v2.
+2. Unpacks the project to `~/security-readiness-platform` and removes old AEGIS versions.
+3. Builds and starts 12 containers. If Docker Hub rate-limits, it falls back to `mirror.gcr.io`.
+4. Runs the **live self-test** (19 checks) and prints the admin password.
+
+Manual steps (same result):
+```bash
+unzip AEGIS-v4.0.0-source.zip -d ~ && cd ~/security-readiness-platform
 python3 scripts/generate_keys.py          # keys, admin token, PostgreSQL password -> .env
 docker compose up --build -d              # 12 containers
 sleep 15 && cat data/initial_admin_password.txt
+make verify                               # live PASS/FAIL check of every part
 firefox http://127.0.0.1:8080             # login: admin / <that password>
 ```
+
+### Live verification (`make verify` / `aegis verify`)
+The command makes real requests against the running deployment, with no mocks. It checks:
+* the load balancer, the 3 gateways and leader election;
+* security headers, authentication and the HttpOnly session;
+* PostgreSQL and multi-tenant data;
+* the WAF on 8 attack classes: SQLi, XSS, traversal, command injection, Log4Shell, SSRF, SSTI and PHP injection;
+* MITRE ATT&CK event logging, and the SOC agent auto-blocking the attacker with an incident;
+* the dashboard KPIs;
+* the scanner with auto-fix (virtual patches, verified by a re-scan);
+* IP block → zero-trust policy → nftables;
+* signed Multi-CDN content and the Merkle log;
+* the audit trail and the AI agent;
+* the mobile API (QR pairing, P-256 signed writes, emergency lockdown, revocation);
+* a live gateway failover.
+
+The report is written to `results/verify-*.md`.
 
 * HAProxy live stats: http://127.0.0.1:8404
 * API docs (Swagger): http://127.0.0.1:8080/api/docs

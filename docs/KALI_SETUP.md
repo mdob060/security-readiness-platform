@@ -2,6 +2,13 @@
 
 > Take a VMware **snapshot** before any major update. Recommended VM: 4 GB RAM (6 GB is more comfortable), 2+ CPUs, 25 GB free disk.
 
+## Fastest way: one command
+Download `kali_install.sh` and `AEGIS-v4.0.0-source.zip` to `~/Downloads`, then:
+```bash
+cd ~/Downloads && bash kali_install.sh
+```
+It installs everything, starts AEGIS, runs the live self-test and prints the admin password. Sections 1–2 below are the same steps done by hand.
+
 ## 1. Prerequisites (once)
 ```bash
 sudo apt update
@@ -17,12 +24,13 @@ sudo apt install -y docker-compose-plugin || sudo apt install -y docker-compose-
 
 ## 2. Run (the Docker method: HAProxy + 3 gateways + PostgreSQL)
 ```bash
-unzip aegis-kali-full.zip
-cd aegis
+unzip AEGIS-v4.0.0-source.zip -d ~
+cd ~/security-readiness-platform
 python3 scripts/generate_keys.py           # signing keys + .env (database password and admin token)
 docker compose up --build -d               # the first build takes 2–5 minutes
 docker compose ps                          # all should be Up / healthy
 cat data/initial_admin_password.txt        # the admin password (appears after the first start)
+make verify                                # live check of every part (19 checks, PASS/FAIL)
 ```
 Open Firefox at **http://127.0.0.1:8080**. A 20-second splash screen plays, then the login page. Sign in as `admin` with the password from the file.
 
@@ -75,3 +83,5 @@ python3 scripts/run_local.py      # uses SQLite + HAProxy if installed (or a bui
 | You forgot the password or locked yourself out with MFA | `docker compose exec gw-1 python scripts/manage_users.py passwd admin` (or `mfa-off admin`) |
 | PermissionError on `data/` or `keys/` | Re-run `python3 scripts/generate_keys.py` as the same user that owns the folder (it writes `LOCAL_UID`/`LOCAL_GID` into `.env`), then `docker compose up -d`. |
 | Wipe all data and start over | `docker compose down -v && rm -f data/initial_admin_password.txt` |
+| `429 Too Many Requests` / `toomanyrequests` while pulling images | Docker Hub rate limit. Run `echo AEGIS_REGISTRY=mirror.gcr.io/library >> .env` and then `docker compose up --build -d` (the installer does this automatically). |
+| `make verify` reports a FAIL | Open `results/verify-*.md`: each line names the part that failed. `docker compose ps` and `docker compose logs gw-1` show the cause. |
