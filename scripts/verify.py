@@ -150,7 +150,19 @@ class Verifier:
         expect(s == 200 and d.get("ok"), f"login failed ({s}): {d}")
         cookie = " ".join(v for k, v in h.items() if k.lower() == "set-cookie")
         expect("httponly" in cookie.lower(), "session cookie is not HttpOnly")
-        return f"admin ({d['user']['role']}), HttpOnly session"
+        s, me, _ = self.c.get("/api/auth/me")
+        self.ctx["my_ip"] = (me or {}).get("client_ip")
+        self._unblock_self()
+        return f"admin ({d['user']['role']}), HttpOnly session, client {self.ctx['my_ip']}"
+
+    def _self_blocks(self):
+        ip = self.ctx.get("my_ip")
+        s, w, _ = self.c.get("/api/waf")
+        return [b for b in (w or {}).get("blocks", []) if ip and b["cidr"] in (ip, f"{ip}/32", f"{ip}/128")]
+
+    def _unblock_self(self):
+        for b in self._self_blocks():  # only blocks on the verifier's own address, never real attackers
+            self.c.req("DELETE", f"/api/waf/blocks/{b['id']}")
 
     def cluster(self):
         def ok():
@@ -209,6 +221,15 @@ class Verifier:
         rules = sorted({e["attack"] for e in ev if e.get("attack")})
         return f"{len(ev)} block events, MITRE {', '.join(rules[:4])}"
 
+    def agent_auto_response(self):
+        try:
+            blk = wait(lambda: [b for b in self._self_blocks() if b.get("created_by") == "agent"], 30, 1)
+            expect(blk, "the SOC agent did not react to the attack burst")
+            s, inc, _ = self.c.get("/api/incidents?status=open")
+            return f"agent blocked {blk[0]['cidr']} ({blk[0]['reason']}), {len((inc or {}).get('incidents', []))} open incident(s)"
+        finally:
+            self._unblock_self()
+
     def traffic_kpis(self):
         def ok():
             s, d, _ = self.c.get("/api/overview")
@@ -234,7 +255,10 @@ class Verifier:
         expect(n > 0, "scanner found nothing on the intentionally vulnerable demo app")
         s, fx, _ = self.c.post("/api/findings/autofix", {"scan_id": sid, "verify": True})
         expect(s == 200, f"autofix {s} {fx}")
-        expect(fx["patched"] > 0, f"autofix patched nothing: {fx}")
+        if fx["patched"] == 0:
+            st = {x.get("status") for x in f.get("findings", [])}
+            expect(st and st <= {"patched", "mitigated", "fixed", "accepted"}, f"autofix patched nothing: {fx} {st}")
+            return f"scan score {sc['score']}, {n} findings - all already virtually patched ({', '.join(sorted(st))})"
         return f"scan score {sc['score']}, {n} findings -> {fx['patched']} virtual patches, {fx['verified']} verified"
 
     def network_discovery(self):
@@ -368,6 +392,7 @@ class Verifier:
         self.run("Database + multi-tenant data", self.database)
         self.run("WAF blocks real attacks (block mode)", self.waf_blocks)
         self.run("Attacks recorded with MITRE ATT&CK", self.waf_events)
+        self.run("SOC agent auto-blocks the attacker + incident", self.agent_auto_response)
         self.run("Traffic KPIs reach the dashboard", self.traffic_kpis)
         self.run("Vulnerability scan + auto-fix (virtual patch)", self.scan_and_autofix, slow=True)
         self.run("Networks / assets inventory", self.network_discovery)

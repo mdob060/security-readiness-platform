@@ -92,7 +92,12 @@ start() {
   say "starting AEGIS (3 gateways, HAProxy, PostgreSQL, CDN, monitor)... first start builds the image (a few minutes)"
   notify "Starting AEGIS... the first start takes a few minutes"
   # shellcheck disable=SC2046
-  compose $(profiles) up -d $(build_flag)
+  if ! compose $(profiles) up -d $(build_flag); then
+    # Docker Hub rate limit (HTTP 429): use Google's public mirror of the same images
+    grep -q '^AEGIS_REGISTRY=' "$HOME_DIR/.env" 2>/dev/null || echo 'AEGIS_REGISTRY=mirror.gcr.io/library' >> "$HOME_DIR/.env"
+    say "Docker Hub refused - retrying through mirror.gcr.io"
+    compose $(profiles) up -d $(build_flag)
+  fi
   mark_built
   for _ in $(seq 1 180); do healthy && break; sleep 1; done
   healthy || die "the platform did not become healthy - see: aegis logs"

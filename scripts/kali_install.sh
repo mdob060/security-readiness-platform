@@ -50,7 +50,12 @@ KEEP="$DEST" bash scripts/clean_old_versions.sh --yes || true
 c "Generating keys and starting AEGIS (first build takes 2-5 minutes)"
 mkdir -p data/origin
 python3 scripts/generate_keys.py
-sudo docker compose up --build -d
+if ! sudo docker compose up --build -d; then
+  # Docker Hub limits anonymous pulls (HTTP 429): retry through Google's public mirror of the same images
+  c "Docker Hub refused - retrying through mirror.gcr.io"
+  grep -q '^AEGIS_REGISTRY=' .env 2>/dev/null || echo 'AEGIS_REGISTRY=mirror.gcr.io/library' >> .env
+  sudo docker compose up --build -d || die "Docker build failed - check your internet connection and run: bash kali_install.sh again"
+fi
 
 c "Waiting for the platform"
 for i in $(seq 1 90); do

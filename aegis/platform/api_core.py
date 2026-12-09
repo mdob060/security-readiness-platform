@@ -148,7 +148,8 @@ async def me(request: Request, p: Principal = Depends(principal)):
         orgs = (await s.execute(q)).scalars().all()
     return {"username": p.username, "display_name": p.user.display_name if p.user else p.username, "role": p.role,
             "rank": p.rank, "home_org": p.home_org, "scope_org": p.org_id, "mfa": bool(p.user and p.user.totp_secret),
-            "orgs": [org_dict(o) for o in orgs], "node": node.name, "lab_mode": node.cfg.lab_mode}
+            "orgs": [org_dict(o) for o in orgs], "node": node.name, "lab_mode": node.cfg.lab_mode,
+            "client_ip": client_ip(request)}
 
 
 class PasswordBody(BaseModel):

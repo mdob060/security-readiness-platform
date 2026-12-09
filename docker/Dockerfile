@@ -1,7 +1,9 @@
 # One hardened image for every AEGIS service (gateways, origin, edges, monitor, demo app);
 # the compose `command` selects the role. The web console is pre-built into aegis/web
 # (rebuild with `make web`), so no Node.js is needed in the image.
-FROM python:3.12-slim
+# BASE_IMAGE lets the installer fall back to a registry mirror if Docker Hub rate-limits (HTTP 429)
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONPATH=/app
