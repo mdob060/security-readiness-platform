@@ -93,4 +93,8 @@ cat <<EOF
   Android APK:   cd $DEST && make apk
 =====================================================================
 EOF
-command -v xdg-open >/dev/null && (xdg-open http://localhost:8080 >/dev/null 2>&1 &) || true
+if grep -qi microsoft /proc/version 2>/dev/null; then
+  (cmd.exe /c start http://localhost:8080 >/dev/null 2>&1 &) || true   # WSL: open in the Windows browser
+else
+  command -v xdg-open >/dev/null && (xdg-open http://localhost:8080 >/dev/null 2>&1 &) || true
+fi
