@@ -33,7 +33,7 @@ docker compose version >/dev/null 2>&1 || sudo docker compose version >/dev/null
   sudo apt-get install -y docker-compose-v2 || sudo apt-get install -y docker-compose-plugin || sudo apt-get install -y docker-compose
 sudo docker compose version >/dev/null 2>&1 || die "Docker Compose v2 could not be installed (try: sudo apt install docker-compose)"
 sudo systemctl enable --now docker 2>/dev/null || sudo service docker start 2>/dev/null || true
-sudo usermod -aG docker "$USER" || true
+[[ $EUID -ne 0 ]] && sudo usermod -aG docker "${USER:-$(id -un)}" || true
 
 # 3) unpack (replaces any previous copy of the folder)
 if [[ -n $ZIP ]]; then
