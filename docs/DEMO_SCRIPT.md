@@ -18,7 +18,17 @@ Keep a terminal open in the project folder. Run the experiments once in advance 
 
 **If you get a question:** open the **Defense preparation** page, which has answers to all 13 questions in section 9, each linked to the live proof.
 
-### Quick attack commands from Kali (optional)
+### One-command attack demo (recommended)
+```bash
+make redteam          # or:  aegis redteam   /   python3 scripts/redteam_demo.py
+```
+Fires 17 real attacks across 8 categories (SQLi, XSS, path traversal, command injection, Log4Shell,
+SSRF, SSTI, PHP) at your own AEGIS, shows each one blocked **403**, proves benign traffic still passes
+**200**, then shows the SOC agent auto-blocking the attacker and opening an incident — and a 60-request
+resilience burst across the 3 gateways. Prints a scorecard and writes `results/redteam-<time>.md`.
+Safe to run live: it only targets your own instance and cleans up its own containment afterwards.
+
+### Manual attack commands from Kali (optional)
 ```bash
 curl -i "http://127.0.0.1:8080/p/demo-bank/portal/search?q=<script>alert(1)</script>"
 curl -i "http://127.0.0.1:8080/p/demo-bank/portal/download?file=../../etc/passwd"

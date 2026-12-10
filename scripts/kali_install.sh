@@ -90,6 +90,7 @@ cat <<EOF
   Start again:   cd $DEST && sudo docker compose up -d
   Failover demo: cd $DEST && make drill   (then: make restore)
   Test again:    cd $DEST && make verify
+  Attack demo:   cd $DEST && make redteam   (fires real attacks; watch AEGIS block them)
   Android APK:   cd $DEST && make apk
 =====================================================================
 EOF

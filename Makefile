@@ -7,7 +7,7 @@ URL ?= http://127.0.0.1:8080
 export LOCAL_UID := $(shell id -u)
 export LOCAL_GID := $(shell id -g)
 
-.PHONY: help venv keys test lint run up down ps logs password monitoring drill restore bench bench-local e2e web rotate clean shield public deb apk apk-release mobile-dev clean-old verify
+.PHONY: help venv keys test lint run up down ps logs password monitoring drill restore bench bench-local e2e web rotate clean shield public deb apk apk-release mobile-dev clean-old verify redteam
 
 help:            ## show this help
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -92,6 +92,9 @@ mobile-dev:      ## run the mobile app UI in a browser at :5175 (pair it with th
 
 verify:          ## LIVE check that everything works (gateways, WAF, scanner+autofix, mobile, failover...) -> results/
 	$(PY) scripts/verify.py
+
+redteam:         ## DEMO: launch real web attacks at your own AEGIS and watch every one get blocked -> results/
+	$(PY) scripts/redteam_demo.py
 
 clean-old:       ## remove OLD AEGIS versions from this machine (Docker, .deb, folders) - asks first
 	bash scripts/clean_old_versions.sh
