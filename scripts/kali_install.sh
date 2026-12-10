@@ -7,7 +7,8 @@
 set -euo pipefail
 c() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31m[x] %s\033[0m\n' "$*"; exit 1; }
-[[ $EUID -eq 0 ]] && die "Run it as your normal user (not root): bash kali_install.sh"
+# works as a normal user (with sudo) or directly as root (Kali default root shell)
+if [[ $EUID -eq 0 ]] && ! command -v sudo >/dev/null; then sudo() { "$@"; }; fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/security-readiness-platform"
@@ -18,6 +19,9 @@ for d in "$HERE" "$PWD" "$HOME/Downloads" "$HOME/التنزيلات" "$HOME"; do
   f=$(ls -t "$d"/AEGIS-v4*source*.zip 2>/dev/null | head -1 || true)
   [[ -n $f ]] && { ZIP="$f"; break; }
 done
+if [[ -z $ZIP ]]; then  # anywhere in the home folder / Desktop / USB (e.g. "AEGIS-v4.0.0-source (1).zip")
+  ZIP=$(find "$HOME" /media /mnt -maxdepth 4 -iname 'AEGIS-v4*source*.zip' 2>/dev/null | head -1 || true)
+fi
 if [[ -z $ZIP && -f "$HERE/../docker-compose.yml" ]]; then DEST="$(cd "$HERE/.." && pwd)"; fi
 [[ -z $ZIP && ! -f "$DEST/docker-compose.yml" ]] && die "AEGIS-v4.0.0-source.zip not found. Put it in ~/Downloads next to this script."
 
