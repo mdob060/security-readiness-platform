@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core.reputation import build_reputation
+from aegis.core import soar
 from aegis.db.models import (
     AgentAction,
     Asset,
@@ -133,6 +134,47 @@ async def threat_reputation(request: Request, window_h: int = 72, limit: int = 4
             if any(addr in n for n in nets):
                 blocklisted.add(ip)
     return build_reputation(events, blocklisted)
+
+
+@router.get("/soar")
+async def soar_state(request: Request, p: Principal = Depends(principal)):
+    """SOAR: configurable response playbooks + recent automated firings."""
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        row = await s.get(Setting, soar.SETTING_KEY)
+        q = _scoped(select(AgentAction).where(AgentAction.actor == "agent"), AgentAction.org_id, p)
+        acts = (await s.execute(q.order_by(AgentAction.id.desc()).limit(40))).scalars().all()
+    runs = [{"id": a.id, "ts": a.ts, "tool": a.tool, "args": a.args, "status": a.status,
+             "risk": a.risk, "reason": a.reason, "org_id": a.org_id} for a in acts]
+    return {"playbooks": soar.load(row.value if row else {}), "runs": runs}
+
+
+class SoarPatch(BaseModel):
+    enabled: bool | None = None
+    threshold: int | None = None
+    minutes: int | None = None
+
+
+@router.patch("/soar/{pid}")
+async def soar_update(pid: str, body: SoarPatch, request: Request, p: Principal = Depends(principal)):
+    """Enable/disable or tune a playbook (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    try:
+        async with node.db.write_lock:
+            async with node.db.sessions() as s, s.begin():
+                row = await s.get(Setting, soar.SETTING_KEY)
+                new_value = soar.apply_override(row.value if row else {}, pid, changes)
+                if row:
+                    row.value = new_value
+                else:
+                    s.add(Setting(key=soar.SETTING_KEY, value=new_value))
+    except KeyError:
+        raise HTTPException(404, "unknown playbook")
+    await node.audit(p.username, "soar_playbook", playbook=pid, **changes)
+    return {"ok": True, "playbook": soar.effective(new_value, pid)}
 
 
 @router.get("/events/stream")

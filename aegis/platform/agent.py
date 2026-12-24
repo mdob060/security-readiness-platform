@@ -51,6 +51,7 @@ from aegis.db.models import (
     Scan,
     Setting,
 )
+from aegis.core import soar
 from aegis.platform.intel import SEVERITY_ORDER
 from aegis.platform.security import RANK
 
@@ -524,10 +525,20 @@ class SOCAgent:
                         await self.execute("isolate_edge", {"edge": edge, "minutes": 10}, AGENT_CTX,
                                            reason="BFT quorum: tampering")
         await self._burst_playbook()
+        await self._cross_tenant_playbook()
         await self._cdn_playbook()
 
+    async def _soar_cfg(self) -> dict:
+        async with self.db.sessions() as s:
+            row = await s.get(Setting, soar.SETTING_KEY)
+        return row.value if row else {}
+
     async def _burst_playbook(self) -> None:
-        cutoff = time.time() - 60
+        pb = soar.effective(await self._soar_cfg(), "waf_burst")
+        if not pb or not pb["enabled"]:
+            return
+        threshold, minutes = pb["threshold"] or BURST_THRESHOLD, pb["minutes"]
+        cutoff = time.time() - max(1, pb["window_s"])
         async with self.db.sessions() as s:
             recent = (await s.execute(
                 select(Event.org_id, Event.source_ip, Event.data)
@@ -543,7 +554,7 @@ class SOCAgent:
                 continue
             counts[(org_id, ip)] = counts.get((org_id, ip), 0) + 1
         for (org_id, ip), n in counts.items():
-            if n < BURST_THRESHOLD or not ip:
+            if n < threshold or not ip:
                 continue
             cidr = str(ipaddress.ip_network(ip, strict=False)) if _is_ip(ip) else ip
             if (org_id, cidr) in blocked or (None, cidr) in blocked:
@@ -551,13 +562,50 @@ class SOCAgent:
             iid, _ = await self.incident(f"attack:{org_id}:{ip}", "attack", f"Active attack from {ip}", "high", org_id,
                                          f"{n} malicious requests blocked by the WAF in 60 s", "T1190")
             ctx = Ctx("agent", RANK["superadmin"], org_id)
-            res = await self.execute("block_ip", {"ip": ip, "minutes": 30, "reason": f"incident #{iid}: attack burst"},
-                                     ctx, reason=f"playbook: {n} WAF blocks/min")
+            res = await self.execute("block_ip", {"ip": ip, "minutes": minutes, "reason": f"incident #{iid}: attack burst"},
+                                     ctx, reason=f"SOAR waf_burst: {n} WAF blocks in window")
             await self.incident(f"attack:{org_id}:{ip}", "attack", "", "high", org_id,
-                                f"agent: block_ip {ip} for 30 min -> {res['status']}")
+                                f"agent: block_ip {ip} for {minutes} min -> {res['status']}")
             if res["status"] == "done":
-                await self.node.emit("agent", f"agent blocked {ip} for 30 minutes (incident #{iid})",
+                await self.node.emit("agent", f"agent blocked {ip} for {minutes} minutes (incident #{iid})",
                                      severity="medium", org_id=org_id, source_ip=ip, attack="T1190")
+
+    async def _cross_tenant_playbook(self) -> None:
+        """Promote an IP that is hitting two or more tenants to a platform-wide block."""
+        pb = soar.effective(await self._soar_cfg(), "cross_tenant")
+        if not pb or not pb["enabled"]:
+            return
+        cutoff = time.time() - max(60, pb["window_s"])
+        async with self.db.sessions() as s:
+            rows = (await s.execute(
+                select(Event.org_id, Event.source_ip)
+                .where(Event.kind == "waf", Event.ts > cutoff, Event.severity != "info",
+                       Event.source_ip != ""))).all()
+            blocked = {b.cidr for b in (await s.execute(
+                select(IpBlock).where(IpBlock.org_id.is_(None)))).scalars().all()}
+        tenants: dict[str, set] = {}
+        for org_id, ip in rows:
+            if ip:
+                tenants.setdefault(ip, set()).add(org_id)
+        for ip, orgs in tenants.items():
+            if len(orgs) < max(2, pb["threshold"]) or not _is_ip(ip):
+                continue
+            cidr = str(ipaddress.ip_network(ip, strict=False))
+            if cidr in blocked:
+                continue
+            iid, new = await self.incident(f"xtenant:{ip}", "attack",
+                                           f"Cross-tenant attacker {ip}", "critical", None,
+                                           f"{ip} attacked {len(orgs)} tenants - escalating to platform-wide block",
+                                           "T1190")
+            if not new:
+                continue
+            res = await self.execute("block_ip", {"ip": ip, "minutes": pb["minutes"],
+                                                  "reason": f"incident #{iid}: cross-tenant attacker"},
+                                     AGENT_CTX, reason=f"SOAR cross_tenant: {len(orgs)} tenants")
+            if res.get("status") == "done":
+                await self.node.emit("agent",
+                                     f"platform-wide block {ip} for {pb['minutes']} min - attacked {len(orgs)} tenants",
+                                     severity="high", org_id=None, source_ip=ip, attack="T1190")
 
     async def _cdn_playbook(self) -> None:
         if not self.cdn.enabled or self.cdn.gw.drill:
