@@ -20,12 +20,27 @@ builds it.
 
 ## Contents
 
-The report covers, in the approved structure: Introduction (background, problem
-statement, aim and objectives, scope, specifications); System Methodology and Analysis
-(methodology, a literature review with references, existing systems, proposed system,
-requirements, feasibility, risk, design); System Architecture and Implementation (core
-implementation, advanced security capabilities, testing and verification, future work);
-Project Management; Project Outcome and Benefits; References; and Appendices A–F.
+The report covers, in the approved five-chapter faculty structure: Introduction
+(background, threat landscape, problem statement, aim and objectives, scope,
+limitations and residual risks, specifications); System Methodology and Analysis
+(methodology; an extended literature review spanning zero-trust, WAFs, signed CDNs,
+tamper-evident logging, consensus, SOAR, passkeys, cloud-native operation, DDoS,
+bot management, machine-learning anomaly detection, API security, deception and
+alerting; a competitive comparison with Cloudflare, Akamai, Fastly, CloudFront,
+Imperva and the open-source WAF stack; proposed system; requirements; feasibility;
+risk analysis with a STRIDE threat model and attack-surface analysis; design);
+System Architecture and Implementation (core implementation, advanced security
+capabilities including the deception honeypot and real-time alerting, a test suite
+broken down by area, a resilience-experiment table, performance notes, and future
+work); Project Management; Project Outcome and Benefits (including a feature-by-feature
+comparative evaluation against Cloudflare with each capability classified as
+implemented, partial or planned); 41 IEEE-style references; and Appendices A–G
+(screenshots, database schema, API, requirements, evaluation, advanced-technology
+code excerpts, and a glossary of terms and abbreviations).
+
+Every capability is described honestly: features are marked implemented, partial or
+planned, no measurement is invented, and no credential or secret appears anywhere in
+the document.
 
 ## Rebuilding
 

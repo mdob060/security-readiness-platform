@@ -164,14 +164,14 @@ def build_toc(pagemap):
       ("Chapter 2: System Methodology and Analysis",["2.1 Methodology","2.2 Literature Review","2.3 Existing Systems and Commercial Solutions","2.4 Proposed System","2.5 Requirement Analysis","2.6 Feasibility Study","2.7 Risk Analysis","2.8 System Design"]),
       ("Chapter 3: System Architecture and Implementation",["3.1 System Architecture","3.2 Core Implementation","3.3 Advanced Security Capabilities","3.4 Testing and Verification","3.5 Scope for Future Enhancements"]),
       ("Chapter 4: Project Management",["4.1 Project Plan","4.2 Gantt Chart","4.3 Budget and Cost Estimation","4.4 Legal and Ethical Considerations"]),
-      ("Chapter 5: Project Outcome and Benefits",["5.1 Key Achievements","5.2 Benefits to Stakeholders","5.3 ROI Analysis","5.4 Recommendations for Future Projects","5.5 Conclusion"]),
+      ("Chapter 5: Project Outcome and Benefits",["5.1 Key Achievements","5.2 Benefits to Stakeholders","5.3 ROI Analysis","5.4 Comparative Evaluation against Cloudflare","5.5 Recommendations for Future Projects","5.6 Conclusion"]),
     ]
     for ch,secs in structure:
         e.append(toc_entry(ch, pagemap.get(ch,""), bold=True))
         for s in secs:
             e.append(toc_entry(s, pagemap.get(s,""), indent=360))
     e.append(toc_entry("References", pagemap.get("References",""), bold=True))
-    for ap in ["Appendix A: Application Screenshots","Appendix B: Database Schema","Appendix C: API Endpoint (Simplified)","Appendix D: Requirements File (requirements.txt)","Appendix E: Evaluation Summary","Appendix F: Advanced Technology Excerpts"]:
+    for ap in ["Appendix A: Application Screenshots","Appendix B: Database Schema","Appendix C: API Endpoint (Simplified)","Appendix D: Requirements File (requirements.txt)","Appendix E: Evaluation Summary","Appendix F: Advanced Technology Excerpts","Appendix G: Glossary and Abbreviations"]:
         e.append(toc_entry(ap, pagemap.get(ap,""), bold=True))
     return ''.join(e)
 
