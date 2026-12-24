@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 
-from aegis.core import apikeys
+from aegis.core import apikeys, jwt
 from aegis.db.models import ApiKey, MobileDevice, Organization, Session, User
 from aegis.platform.agent import Ctx
 from aegis.platform.security import COOKIE, RANK, SESSION_IDLE, SESSION_MAX, token_hash
@@ -116,6 +116,8 @@ async def principal(request: Request) -> Principal:
         p = await _device_principal(request, bearer[7:])
     elif api_key_raw.startswith(apikeys.PREFIX):
         p = await _apikey_principal(request, api_key_raw)
+    elif bearer.startswith("Bearer ") and bearer[7:].count(".") == 2:
+        p = _jwt_principal(node, bearer[7:])
     else:
         raw = request.cookies.get(COOKIE)
         if not raw:
@@ -206,6 +208,21 @@ def verify_device_signature(public_key_b64: str, header: str, method: str, path:
     except (InvalidSignature, ValueError):
         return "bad device signature"
     return None
+
+
+def _jwt_principal(node, token: str) -> Principal:
+    try:
+        claims = jwt.decode(token, node.jwt_secret)
+    except jwt.JWTError as e:
+        raise HTTPException(401, f"invalid token: {e}")
+    if claims.get("typ") != "access":
+        raise HTTPException(401, "not an access token")
+    role = claims.get("role", "viewer")
+    if role not in RANK:
+        raise HTTPException(401, "token has unknown role")
+    org = claims.get("org")
+    return Principal(None, str(claims.get("sub", "token")), role, org, org,
+                     scopes=claims.get("scopes"))
 
 
 async def _apikey_principal(request: Request, raw: str) -> Principal:

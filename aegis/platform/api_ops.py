@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from aegis.core.alerting import Alert
 from aegis.core.compliance import build_compliance
 from aegis.core.honeypot import DEFAULT_DECOYS
-from aegis.core import apikeys, siem
+from aegis.core import apikeys, jwt, siem
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core import mlops
@@ -707,6 +707,31 @@ async def bots_update(body: BotsPatch, request: Request, p: Principal = Depends(
     await node.refresh_cache(force=True)
     await node.audit(p.username, "bots_config", keys=sorted(changes))
     return {"ok": True, "config": _bots_view(node)}
+
+
+class TokenReq(BaseModel):
+    ttl: int | None = Field(None, ge=60, le=86400)
+    scopes: list[str] | None = None
+
+
+@router.post("/tokens")
+async def issue_token(body: TokenReq, request: Request, p: Principal = Depends(principal)):
+    """Mint a short-lived stateless JWT access token for the current principal.
+
+    The token carries the caller's role and tenant and is verified by any gateway
+    with the shared secret (no session lookup). Pass scopes to mint a narrower
+    token than the caller's own access."""
+    p.need("viewer")
+    node = request.app.state.node
+    ttl = min(body.ttl or node.jwt_ttl, 86400)
+    claims = {"sub": p.username, "role": p.role, "typ": "access"}
+    if p.org_id is not None:
+        claims["org"] = p.org_id
+    if body.scopes:
+        claims["scopes"] = body.scopes
+    token = jwt.encode(claims, node.jwt_secret, expires_in=ttl)
+    await node.audit(p.username, "token_issue", ttl=ttl, role=p.role)
+    return {"access_token": token, "token_type": "Bearer", "expires_in": ttl, "role": p.role}
 
 
 @router.get("/events/stream")

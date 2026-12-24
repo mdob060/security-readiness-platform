@@ -146,6 +146,11 @@ class Node:
         self.term = 0
         self.healthy_ticks = 0  # consecutive healthy heartbeats ("rise" before pre-empting a standby)
         self.scanner_token = secrets.token_hex(16)
+        # JWT signing secret for stateless access tokens. Set AEGIS_JWT_SECRET so
+        # every gateway in the cluster shares it; otherwise a per-process secret is
+        # used (tokens then verify only on the node that issued them).
+        self.jwt_secret = os.getenv("AEGIS_JWT_SECRET") or secrets.token_urlsafe(32)
+        self.jwt_ttl = int(os.getenv("AEGIS_JWT_TTL", "3600"))
         self.tasks: list[asyncio.Task] = []
         self.leader_jobs: list[tuple[float, Callable[[], Awaitable[None]]]] = []
         self._last_job: dict[int, float] = {}
