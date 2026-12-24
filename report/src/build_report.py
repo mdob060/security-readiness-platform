@@ -171,7 +171,7 @@ def build_toc(pagemap):
         for s in secs:
             e.append(toc_entry(s, pagemap.get(s,""), indent=360))
     e.append(toc_entry("References", pagemap.get("References",""), bold=True))
-    for ap in ["Appendix A: Application Screenshots","Appendix B: Database Schema","Appendix C: API Endpoint (Simplified)","Appendix D: Requirements File (requirements.txt)","Appendix E: Evaluation Summary","Appendix F: Advanced Technology Excerpts","Appendix G: Glossary and Abbreviations"]:
+    for ap in ["Appendix A: Application Screenshots","Appendix B: Database Schema","Appendix C: API Endpoint (Simplified)","Appendix D: Requirements File (requirements.txt)","Appendix E: Evaluation Summary","Appendix F: Advanced Technology Excerpts","Appendix G: Glossary and Abbreviations","Appendix H: Verification Evidence for the Advanced Capabilities"]:
         e.append(toc_entry(ap, pagemap.get(ap,""), bold=True))
     return ''.join(e)
 

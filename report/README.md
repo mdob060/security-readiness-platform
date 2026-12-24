@@ -5,6 +5,8 @@ builds it.
 
 - **`AEGIS_Final_Year_Project_Report.docx`** — the report (editable Word document),
   built on the approved faculty template. This is the deliverable.
+- **`AEGIS_Final_Year_Project_Report.pdf`** — a rendered PDF of the same document,
+  for reading and printing.
 - **`src/`** — the generator that assembles the report:
   - `content.py` — front-matter content (title, author, acknowledgement, synopsis).
   - `chapters.py` — the body chapters, references and appendices as structured
@@ -37,9 +39,10 @@ policy-as-code engine, a test suite
 broken down by area, a resilience-experiment table, performance notes, and future
 work); Project Management; Project Outcome and Benefits (including a feature-by-feature
 comparative evaluation against Cloudflare with each capability classified as
-implemented, partial or planned); 41 IEEE-style references; and Appendices A–G
+implemented, partial or planned); 41 IEEE-style references; and Appendices A–H
 (screenshots, database schema, API, requirements, evaluation, advanced-technology
-code excerpts, and a glossary of terms and abbreviations).
+code excerpts, a glossary of terms and abbreviations, and genuine captured API
+evidence for the eight advanced capabilities).
 
 Every capability is described honestly: features are marked implemented, partial or
 planned, no measurement is invented, and no credential or secret appears anywhere in

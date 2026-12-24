@@ -595,4 +595,58 @@ metadata: { name: {{ .Values.secrets.secretName }} }
  ["Isolation Forest", "An unsupervised machine-learning algorithm used for anomaly detection"],
  ["RTO / RPO", "Recovery Time Objective / Recovery Point Objective \u2014 disaster-recovery targets for downtime and data loss"],
 ], "Table G.1: Glossary of principal terms and abbreviations used in this report."),
+
+("APP", "Appendix H: Verification Evidence for the Advanced Capabilities"),
+("P", "This appendix records genuine output captured by exercising the eight advanced capabilities of Section 3.3 (subsections 3.3.11\u20133.3.18) against the running platform through its API. Every response below was produced by the real implementation; none is fabricated. Secret values are truncated for print \u2014 an API key, a token and a signature are shown only by their prefix \u2014 and no password appears anywhere, in keeping with the project's handling of credentials."),
+("P", "H.1 Security response headers and Content Security Policy (Section 3.3.11). Querying the header policy returns the strict profile and the nonce-based policy applied to HTML responses:"),
+("CODE", """GET /api/headers  (profile: strict)
+content-security-policy:
+  default-src 'self'; script-src 'self' 'nonce-lYl5XjxxhWVQZcUEhdEXtw';
+  style-src 'self' 'nonce-lYl5XjxxhWVQZcUEhdEXtw'; img-src 'self' data:;
+  object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
+strict-transport-security: max-age=31536000; includeSubDomains
+x-frame-options: DENY        x-content-type-options: nosniff
+cross-origin-opener-policy: same-origin   cross-origin-embedder-policy: require-corp"""),
+("P", "H.2 SIEM export (Section 3.3.12). Events are exported in ArcSight Common Event Format; the critical event for the outlier source is scored 9 on the CEF scale:"),
+("CODE", """GET /api/export/events?format=cef
+CEF:0|AEGIS|AEGIS-Gateway|1.0|sqli-1|SQL injection blocked|7| rt=1798135330
+  cat=waf dvc=gw-1 src=203.0.113.11 request=/x11 app=portal cs1Label=attack cs1=T1190
+CEF:0|AEGIS|AEGIS-Gateway|1.0|sqli-1|blocked|9| rt=1798135330 cat=waf dvc=gw-1
+  src=66.66.66.66 request=/admin app=portal cs1Label=attack cs1=T1190"""),
+("P", "H.3 Service accounts and scoped API keys (Section 3.3.13). A key is returned once at creation; the listing never discloses the secret:"),
+("CODE", """POST /api/apikeys  {name:"siem-exporter", role:"analyst",
+                    scopes:["events:read","export"]}
+->  {ok:true, id:1, prefix:"6e6a11f8a2",
+     key:"aegk_6e6a11f8a...(shown once, not stored)"}
+GET /api/apikeys
+->  [{name:"siem-exporter", prefix:"6e6a11f8a2", role:"analyst",
+      scopes:["events:read","export"], revoked:false}]   # no secret returned"""),
+("P", "H.4 Operationalised anomaly model (Section 3.3.14). Training persists a versioned model with a signed card; scoring then serves predictions from the persisted model and ranks the injected outlier first. The dataset here is a small demonstration set:"),
+("CODE", """POST /api/ml/train
+->  card: {version:"20261224-180210-267a", algo:"IsolationForest", n_samples:13,
+          params:{n_estimators:200, contamination:0.1}, sha256:"653a1c0e...",
+          threshold:0.4365}
+GET /api/ml/score
+->  {ready:true, model_version:"20261224-180210-267a", advisory_only:true,
+     sources_scored:13, top:{source_ip:"66.66.66.66", score:1.0, anomaly:true}}"""),
+("P", "H.5 Bot and automation detection (Section 3.3.15). With the policy in blocking mode, a command-line client is classified as a tool with its reason and confidence:"),
+("CODE", """GET /api/bots  (mode: block)
+->  {mode:"block", block_categories:["tool","headless","suspicious"],
+     allow_crawlers:true,
+     sample:{category:"tool", is_bot:true, score:0.95,
+             reasons:["command-line/library User-Agent (python-requests/2.32)"]}}"""),
+("P", "H.6 Stateless access token (Section 3.3.16). An authenticated caller mints a short-lived HS256 token carrying its role; any gateway verifies it without a database lookup:"),
+("CODE", """POST /api/tokens  {ttl:3600}
+->  {access_token:"eyJhbGciOiJIUzI1NiIsInR5cCI6...(truncated)",
+     token_type:"Bearer", expires_in:3600, role:"superadmin"}
+# decoder accepts HS256 only; the 'none' algorithm and any substitute are rejected"""),
+("P", "H.7 Signed backup (Section 3.3.17). The configuration export is sealed with an HMAC that restore verifies before applying anything:"),
+("CODE", """GET /api/backup/export
+->  {v:1, alg:"HS256",
+     counts:{settings:2, protected_apps:2, ip_blocks:0},
+     hmac:"12f630d57095038c...(64-hex HMAC-SHA256)}"""),
+("P", "H.8 Policy-as-Code (Section 3.3.18). A dry run of the active ruleset against a sample request returns the decision and the matching rule, without affecting live traffic:"),
+("CODE", """POST /api/policy/test  {method:"POST", path:"/admin/users"}
+->  {decision:{action:"block", rule:"block-admin-POST", severity:"high",
+     matched:[{id:"block-admin-POST", action:"block", severity:"high"}]}}"""),
 ]
