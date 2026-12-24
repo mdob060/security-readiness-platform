@@ -94,9 +94,12 @@ async def ml_threat_intel(request: Request, window_h: int = 24, limit: int = 200
     p.need("analyst")
     node = request.app.state.node
     since = time.time() - max(1, min(window_h, 168)) * 3600
+    # Profile attacker behaviour only: WAF/CDN threat telemetry or any event
+    # carrying a MITRE technique - never console/auth noise from trusted hosts.
     async with node.db.sessions() as s:
         query = _scoped(select(Event), Event.org_id, p).where(
-            Event.ts >= since, Event.source_ip != "")
+            Event.ts >= since, Event.source_ip != "", Event.source_ip != "127.0.0.1",
+            (Event.kind.in_(["waf", "cdn", "threat", "block"])) | (Event.attack != ""))
         rows = (await s.execute(query.order_by(Event.id.desc())
                                 .limit(max(100, min(limit, 5000))))).scalars().all()
     return analyze_threats([ev_dict(e) for e in rows])
