@@ -1,0 +1,15 @@
+apiVersion: v2
+name: aegis
+description: AEGIS Sentinel - Zero-Trust multi-CDN enterprise security platform (gateway cluster, WAF, Zero-Trust CDN, SOC agent)
+type: application
+version: 1.0.0
+appVersion: "4.0.0"
+keywords:
+  - security
+  - zero-trust
+  - waf
+  - cdn
+  - soc
+home: https://github.com/mdob060/security-readiness-platform
+maintainers:
+  - name: AEGIS Sentinel

@@ -1,0 +1,45 @@
+# Intentionally-vulnerable demo origin used by the lab tenants and the scanner.
+# Lab only - delete this file for a production deployment.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-vulnapp
+  namespace: aegis
+  labels: {app.kubernetes.io/name: vulnapp, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  selector: {app.kubernetes.io/name: vulnapp}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-vulnapp
+  namespace: aegis
+  labels: {app.kubernetes.io/name: vulnapp, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: vulnapp}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: vulnapp, app.kubernetes.io/part-of: aegis-sentinel}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: vulnapp
+          image: aegis:4.0.0
+          command: ["python", "-m", "uvicorn", "--factory", "aegis.labapp.app:app_factory",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: LAB_NAME, value: VulnPortal}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}

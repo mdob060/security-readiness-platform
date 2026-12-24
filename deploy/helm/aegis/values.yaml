@@ -1,0 +1,54 @@
+# Default values for the AEGIS Sentinel chart.
+namespace: aegis
+
+image:
+  repository: aegis
+  tag: "4.0.0"
+  pullPolicy: IfNotPresent
+
+gateways:
+  replicas: 3
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits: { cpu: "1", memory: 512Mi }
+
+# Non-secret runtime config applied to every component.
+config:
+  labMode: "true"
+  seedDemo: "true"
+  secureCookies: "true"
+  trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1/128"
+
+# Secrets - OVERRIDE these with --set or an external Secret. Never commit real values.
+secrets:
+  adminToken: "REPLACE_WITH_A_LONG_RANDOM_ADMIN_TOKEN"
+  dbPassword: "REPLACE_WITH_A_STRONG_DB_PASSWORD"
+
+postgres:
+  enabled: true
+  image: postgres:16-alpine
+  storage: 2Gi
+
+# Zero-Trust CDN tier (origin + 2 edges + BFT monitor). Needs a shared key Secret
+# mounted at /keys for real cross-pod Ed25519 verification (see README).
+cdn:
+  enabled: true
+
+# Intentionally-vulnerable demo target for the lab tenants and the scanner.
+lab:
+  enabled: true
+
+ingress:
+  enabled: true
+  className: nginx
+  host: aegis.example.com
+  tlsSecret: aegis-tls
+
+networkPolicy:
+  enabled: true
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70

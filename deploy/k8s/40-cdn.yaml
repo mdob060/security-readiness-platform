@@ -1,0 +1,211 @@
+# Zero-Trust CDN tier: a signing origin, two edges and a Byzantine-fault monitor.
+# NOTE: for real Ed25519 verification across pods, mount a shared key Secret
+# named "aegis-keys" at /keys (origin's private key + the public trust store)
+# instead of the emptyDir below. The core gateway/WAF/console tier does not
+# depend on this tier.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-origin
+  namespace: aegis
+  labels: {app.kubernetes.io/name: origin, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  selector: {app.kubernetes.io/name: origin}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-origin
+  namespace: aegis
+  labels: {app.kubernetes.io/name: origin, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: origin}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: origin, app.kubernetes.io/part-of: aegis-sentinel}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: origin
+          image: aegis:4.0.0
+          command: ["python", "-m", "uvicorn", "--factory", "aegis.origin.app:app_factory",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: AEGIS_KEY_DIR, value: /keys/private}
+            - {name: AEGIS_STATE_DIR, value: /state}
+            - {name: AEGIS_CONTENT_TTL, value: "300"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: keys, mountPath: /keys}
+            - {name: state, mountPath: /state}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: keys, emptyDir: {}}
+        - {name: state, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-edge-a
+  namespace: aegis
+  labels: {app.kubernetes.io/name: edge-a, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  selector: {app.kubernetes.io/name: edge-a}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-edge-a
+  namespace: aegis
+  labels: {app.kubernetes.io/name: edge-a, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: edge-a}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: edge-a, app.kubernetes.io/part-of: aegis-sentinel}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: edge
+          image: aegis:4.0.0
+          command: ["python", "-m", "uvicorn", "--factory", "aegis.edge.app:app_factory",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: EDGE_NAME, value: edge-a}
+            - {name: ORIGIN_URL, value: "http://aegis-origin:8000"}
+            - {name: EDGE_TAMPER_MODE, value: "none"}
+            - {name: HEALTH_PATH, value: "__edge/state"}
+            - {name: AEGIS_TRUST_STORE, value: /keys/public/trusted_keys.json}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: keys, mountPath: /keys}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: keys, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-edge-b
+  namespace: aegis
+  labels: {app.kubernetes.io/name: edge-b, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  selector: {app.kubernetes.io/name: edge-b}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-edge-b
+  namespace: aegis
+  labels: {app.kubernetes.io/name: edge-b, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: edge-b}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: edge-b, app.kubernetes.io/part-of: aegis-sentinel}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: edge
+          image: aegis:4.0.0
+          command: ["python", "-m", "uvicorn", "--factory", "aegis.edge.app:app_factory",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: EDGE_NAME, value: edge-b}
+            - {name: ORIGIN_URL, value: "http://aegis-origin:8000"}
+            - {name: EDGE_TAMPER_MODE, value: "none"}
+            - {name: HEALTH_PATH, value: "__edge/state"}
+            - {name: AEGIS_TRUST_STORE, value: /keys/public/trusted_keys.json}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: keys, mountPath: /keys}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: keys, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-monitor
+  namespace: aegis
+  labels: {app.kubernetes.io/name: monitor, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  selector: {app.kubernetes.io/name: monitor}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-monitor
+  namespace: aegis
+  labels: {app.kubernetes.io/name: monitor, app.kubernetes.io/part-of: aegis-sentinel}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: monitor}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: monitor, app.kubernetes.io/part-of: aegis-sentinel}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: monitor
+          image: aegis:4.0.0
+          command: ["python", "-m", "uvicorn", "--factory", "aegis.monitor.app:app_factory",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: MONITOR_NODES, value: "7"}
+            - {name: MONITOR_F, value: "2"}
+            - {name: MONITOR_BYZANTINE, value: "2"}
+            - {name: MONITOR_INTERVAL, value: "5"}
+            - {name: AEGIS_TRUST_STORE, value: /keys/public/trusted_keys.json}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: keys, mountPath: /keys}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: keys, emptyDir: {}}

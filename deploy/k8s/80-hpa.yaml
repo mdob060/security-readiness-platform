@@ -1,0 +1,27 @@
+# Horizontal auto-scaling for the gateway cluster under attack load.
+# Scales the StatefulSet between 3 and 6 pods on CPU; each new pod joins the
+# DB-lease cluster automatically.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: aegis-gateway
+  namespace: aegis
+  labels:
+    app.kubernetes.io/part-of: aegis-sentinel
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: aegis-gateway
+  minReplicas: 3
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300

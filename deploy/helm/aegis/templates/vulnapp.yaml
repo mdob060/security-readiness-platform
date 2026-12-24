@@ -1,0 +1,49 @@
+{{- if .Values.lab.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-vulnapp
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/name: vulnapp
+spec:
+  selector: { app.kubernetes.io/name: vulnapp }
+  ports: [{ name: http, port: 8000, targetPort: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-vulnapp
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "aegis.labels" . | nindent 4 }}
+    app.kubernetes.io/name: vulnapp
+spec:
+  replicas: 1
+  selector: { matchLabels: { app.kubernetes.io/name: vulnapp } }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vulnapp, app.kubernetes.io/part-of: aegis-sentinel }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: vulnapp
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+          command: ["python", "-m", "uvicorn", "--factory", "aegis.labapp.app:app_factory",
+                    "--host", "0.0.0.0", "--port", "8000"]
+          ports: [{ name: http, containerPort: 8000 }]
+          env:
+            - { name: LAB_NAME, value: VulnPortal }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+{{- end }}

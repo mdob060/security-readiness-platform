@@ -1,0 +1,29 @@
+# External entry point. Terminates TLS at the ingress and forwards to the
+# gateway load-balancer Service. Set your host and a real TLS secret.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aegis
+  namespace: aegis
+  labels:
+    app.kubernetes.io/part-of: aegis-sentinel
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - aegis.example.com
+      secretName: aegis-tls
+  rules:
+    - host: aegis.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: aegis-gateway-lb
+                port:
+                  number: 8080
