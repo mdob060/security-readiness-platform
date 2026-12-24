@@ -34,6 +34,7 @@ from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.eventbus import EventBus
 from aegis.core.ratelimit import DdosGuard
 from aegis.core.alerting import Alert, Notifier
+from aegis.core.headers import HeaderPolicy
 from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
 from aegis.core.threatfeeds import ThreatIntelAggregator
 from aegis.db.models import Event, GatewayNode, Incident, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
@@ -129,6 +130,7 @@ class Node:
         self.honeypot_block_minutes = 60
         self.notifier = Notifier()
         self._alert_tasks: set = set()
+        self.header_policy = HeaderPolicy()
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)
@@ -209,6 +211,7 @@ class Node:
             ddos_cfg = await s.get(Setting, "ddos")
             hp_cfg = await s.get(Setting, "honeypot")
             alert_cfg = await s.get(Setting, "alerting")
+            hdr_cfg = await s.get(Setting, "headers")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
@@ -220,6 +223,7 @@ class Node:
         self.honeypot.configure(enabled=self.honeypot_enabled, extra=hcfg.get("extra_decoys") or ())
         self.notifier = Notifier.from_config(alert_cfg.value if alert_cfg else None,
                                              client=getattr(self.notifier, "client", None))
+        self.header_policy = HeaderPolicy.from_config(hdr_cfg.value if hdr_cfg else None)
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}

@@ -98,7 +98,6 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
     out_headers = {k.lower(): v for k, v in r.headers.items() if k.lower() not in HOP and k.lower() != "set-cookie"}
     cookies = r.headers.get_list("set-cookie")
     if a.harden_headers:
-        out_headers = harden_response_headers(out_headers)
         cookies = [harden_cookie(c) for c in cookies]
     loc = out_headers.get("location")
     if loc and loc.startswith("/") and not loc.startswith("//"):
@@ -110,6 +109,10 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
         prefix = f"/p/{org}/{app}".encode()
         for attr in (b'href="/', b"href='/", b'action="/', b"action='/", b'src="/', b"src='/"):
             content = content.replace(attr, attr[:-1] + prefix + b"/")
+    if a.harden_headers and node.header_policy.enabled:
+        out_headers, content = node.header_policy.apply(
+            out_headers, content, out_headers.get("content-type", ""),
+            https=request.url.scheme == "https")
     resp = Response(content, status_code=r.status_code, headers=out_headers)
     for c in cookies:
         resp.headers.append("set-cookie", c)

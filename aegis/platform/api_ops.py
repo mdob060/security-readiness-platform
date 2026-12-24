@@ -430,6 +430,52 @@ async def alerting_test(request: Request, p: Principal = Depends(principal)):
     return {"ok": all(v == "ok" for v in results.values()), "results": results}
 
 
+def _headers_view(node) -> dict:
+    h = node.header_policy
+    return {"enabled": h.enabled, "level": h.level, "hsts": h.hsts, "hsts_max_age": h.hsts_max_age,
+            "coep": h.coep, "nonce_csp": h.nonce_csp, "extra": h.extra,
+            "sample": h.apply({}, b"", "text/html", https=True)[0]}
+
+
+@router.get("/headers")
+async def headers_state(request: Request, p: Principal = Depends(principal)):
+    """Security-headers / CSP hardening policy, with a sample of the headers it emits."""
+    p.need("analyst")
+    return {"config": _headers_view(request.app.state.node)}
+
+
+class HeadersPatch(BaseModel):
+    enabled: bool | None = None
+    level: str | None = Field(None, pattern="^(baseline|strict)$")
+    hsts: bool | None = None
+    hsts_max_age: int | None = Field(None, ge=0, le=63072000)
+    coep: bool | None = None
+    nonce_csp: bool | None = None
+    extra: dict | None = None
+
+
+@router.patch("/headers")
+async def headers_update(body: HeadersPatch, request: Request, p: Principal = Depends(principal)):
+    """Tune the security-headers engine (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    if "extra" in changes:
+        changes["extra"] = {str(k): str(v) for k, v in changes["extra"].items()}
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "headers")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="headers", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "headers_config", keys=sorted(changes))
+    return {"ok": True, "config": _headers_view(node)}
+
+
 @router.get("/events/stream")
 async def stream(request: Request, p: Principal = Depends(principal)):
     """Server-Sent Events: live security events (works across all gateways - reads the shared DB)."""
