@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
+import ipaddress
+import os
 import time
 from dataclasses import dataclass
 
@@ -47,8 +50,49 @@ class Principal:
         return self.home_org is None and self.role == "superadmin" or org_id == self.home_org
 
 
+def _parse_trusted_proxies() -> list:
+    raw = os.environ.get("AEGIS_TRUSTED_PROXIES")
+    # Default: loopback plus the private ranges where a reverse proxy / load
+    # balancer (HAProxy, the internal balancer, the Docker network) lives. A
+    # public client is never trusted, so it cannot spoof X-Forwarded-For.
+    nets = raw.split(",") if raw else ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    out = []
+    for n in nets:
+        with contextlib.suppress(ValueError):
+            out.append(ipaddress.ip_network(n.strip(), strict=False))
+    return out
+
+
+_TRUSTED_PROXIES = _parse_trusted_proxies()
+
+
+def _is_trusted_proxy(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in _TRUSTED_PROXIES)
+
+
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "0.0.0.0"
+    """The real client address.
+
+    When the direct peer is a trusted proxy (a load balancer in front of the
+    gateway), walk the ``X-Forwarded-For`` chain from right to left, skipping
+    trusted hops, and return the first address the gateway did not add itself.
+    This gives the WAF the attacker's true IP behind HAProxy instead of the
+    balancer's address, while a directly-connected public client — whose peer
+    is not trusted — can never spoof the header.
+    """
+    peer = request.client.host if request.client else "0.0.0.0"
+    xff = request.headers.get("x-forwarded-for")
+    if not xff or not _is_trusted_proxy(peer):
+        return peer
+    chain = [p.strip() for p in xff.split(",") if p.strip()]
+    for hop in reversed(chain):
+        if not _is_trusted_proxy(hop):
+            return hop[:64]
+    return (chain[0] if chain else peer)[:64]
 
 
 async def principal(request: Request) -> Principal:
