@@ -41,6 +41,12 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
         return Response("unknown application", status_code=404)
     ip = client_ip(request)
     is_scan = request.headers.get("x-aegis-scanner") == node.scanner_token
+    # Inline DDoS guard: a source flooding the gateway is auto-blocked cluster-wide.
+    if node.ddos_enabled and not is_scan and node.ddos.check(ip):
+        await node.ddos_block(ip, o.id, rate=node.ddos.threshold)
+        node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+        ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
+        return blocked_page("Too many requests - automatically blocked (DDoS guard).", ref, 429)
     body = await request.body()
     if len(body) > MAX_BODY:
         return blocked_page("request body too large", "size", 413)

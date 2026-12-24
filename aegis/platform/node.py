@@ -32,7 +32,8 @@ from sqlalchemy.exc import IntegrityError
 from aegis import __version__
 from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.eventbus import EventBus
-from aegis.db.models import Event, GatewayNode, IpBlock, Lease, Organization, ProtectedApp, Traffic, VirtualPatch
+from aegis.core.ratelimit import DdosGuard
+from aegis.db.models import Event, GatewayNode, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
 from aegis.db.session import Database
 from aegis.platform.translog import SharedLog
 from aegis.platform.waf import BlockRule, PatchRule, WafEngine
@@ -118,6 +119,9 @@ class Node:
         self.db = db
         self.log = SharedLog(db, cfg.audit_key or SigningKey.generate("aegis-audit"))
         self.waf = WafEngine()
+        self.ddos = DdosGuard()
+        self.ddos_enabled = True
+        self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)
         self.started = time.time()
         self.chaos = False
@@ -183,6 +187,12 @@ class Node:
             apps = (await s.execute(select(ProtectedApp))).scalars().all()
             patches = (await s.execute(select(VirtualPatch).where(VirtualPatch.enabled.is_(True)))).scalars().all()
             blocks = (await s.execute(select(IpBlock))).scalars().all()
+            ddos_cfg = await s.get(Setting, "ddos")
+        cfg = (ddos_cfg.value if ddos_cfg else None) or {}
+        self.ddos_enabled = bool(cfg.get("enabled", True))
+        self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
+        self.ddos.configure(threshold=cfg.get("threshold"), window=cfg.get("window_s"),
+                            cooldown=cfg.get("cooldown_s"))
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}
@@ -197,6 +207,33 @@ class Node:
                 rules.append(BlockRule(b.id, ipaddress.ip_network(b.cidr, strict=False), b.org_id, b.expires_at))
         self.blocks = rules
         self._cache_at = time.time()
+
+    async def ddos_block(self, ip: str, org_id: int | None, rate: int = 0) -> int | None:
+        """Install a short, cluster-wide block for a flooding source IP and record
+        it. Idempotent at the data layer: a near-identical active block is reused."""
+        try:
+            net = ipaddress.ip_network(ip, strict=False)
+        except ValueError:
+            return None
+        now = time.time()
+        async with self.db.write_lock:
+            async with self.db.sessions() as s, s.begin():
+                existing = (await s.execute(
+                    select(IpBlock).where(IpBlock.cidr == str(net), IpBlock.created_by == "ddos-guard")
+                    .where((IpBlock.expires_at.is_(None)) | (IpBlock.expires_at > now)))).scalars().first()
+                if existing is not None:
+                    bid = existing.id
+                else:
+                    b = IpBlock(org_id=org_id, cidr=str(net),
+                                reason=f"auto: DDoS flood ({rate}+ req in {int(self.ddos.window)}s)",
+                                expires_at=now + self.ddos_block_minutes * 60, created_by="ddos-guard")
+                    s.add(b)
+                    await s.flush()
+                    bid = b.id
+        await self.refresh_cache(force=True)
+        await self.emit("block", f"DDoS flood auto-blocked {ip} for {self.ddos_block_minutes}m",
+                        severity="high", org_id=org_id, source_ip=ip)
+        return bid
 
     def count(self, org_id: int | None, blocked: bool, ms: float) -> None:
         c = self.counters[org_id]

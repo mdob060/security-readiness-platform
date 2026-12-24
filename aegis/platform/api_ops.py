@@ -234,6 +234,53 @@ async def soar_update(pid: str, body: SoarPatch, request: Request, p: Principal 
     return {"ok": True, "playbook": soar.effective(new_value, pid)}
 
 
+DDOS_DEFAULTS = {"enabled": True, "threshold": 150, "window_s": 10, "block_minutes": 15, "cooldown_s": 60}
+
+
+@router.get("/ddos")
+async def ddos_state(request: Request, p: Principal = Depends(principal)):
+    """Inline DDoS guard configuration + recent automatic flood blocks."""
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        row = await s.get(Setting, "ddos")
+        q = _scoped(select(IpBlock).where(IpBlock.created_by == "ddos-guard"), IpBlock.org_id, p)
+        blocks = (await s.execute(q.order_by(IpBlock.id.desc()).limit(25))).scalars().all()
+    cfg = {**DDOS_DEFAULTS, **((row.value if row else None) or {})}
+    now = time.time()
+    recent = [{"id": b.id, "cidr": b.cidr, "reason": b.reason, "created_at": b.created_at,
+               "expires_in": max(0, int((b.expires_at or now) - now)), "hits": b.hits} for b in blocks]
+    return {"config": cfg, "active_window_s": cfg["window_s"], "recent_blocks": recent}
+
+
+class DdosPatch(BaseModel):
+    enabled: bool | None = None
+    threshold: int | None = Field(None, ge=1, le=100000)
+    window_s: int | None = Field(None, ge=1, le=600)
+    block_minutes: int | None = Field(None, ge=1, le=1440)
+    cooldown_s: int | None = Field(None, ge=1, le=3600)
+
+
+@router.patch("/ddos")
+async def ddos_update(body: DdosPatch, request: Request, p: Principal = Depends(principal)):
+    """Tune the DDoS guard (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "ddos")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="ddos", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "ddos_config", **changes)
+    return {"ok": True, "config": {**DDOS_DEFAULTS, **cur}}
+
+
 @router.get("/events/stream")
 async def stream(request: Request, p: Principal = Depends(principal)):
     """Server-Sent Events: live security events (works across all gateways - reads the shared DB)."""
