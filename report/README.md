@@ -30,7 +30,10 @@ alerting; a competitive comparison with Cloudflare, Akamai, Fastly, CloudFront,
 Imperva and the open-source WAF stack; proposed system; requirements; feasibility;
 risk analysis with a STRIDE threat model and attack-surface analysis; design);
 System Architecture and Implementation (core implementation, advanced security
-capabilities including the deception honeypot and real-time alerting, a test suite
+capabilities including the deception honeypot, real-time alerting, the security
+response-header/CSP engine, SIEM export, scoped API keys, the persisted anomaly
+model, bot detection, stateless JWT tokens, signed backup/restore and the
+policy-as-code engine, a test suite
 broken down by area, a resilience-experiment table, performance notes, and future
 work); Project Management; Project Outcome and Benefits (including a feature-by-feature
 comparative evaluation against Cloudflare with each capability classified as
