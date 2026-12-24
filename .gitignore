@@ -21,3 +21,4 @@ keystore.properties
 mobile/android/keystore.properties
 **/.aegis/
 *.pass
+.aegis-models/

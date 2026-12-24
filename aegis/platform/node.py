@@ -36,6 +36,7 @@ from aegis.core.ratelimit import DdosGuard
 from aegis.core.alerting import Alert, Notifier
 from aegis.core.headers import HeaderPolicy
 from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
+from aegis.core.mlops import AnomalyModelRegistry
 from aegis.core.siem import SyslogForwarder
 from aegis.core.threatfeeds import ThreatIntelAggregator
 from aegis.db.models import Event, GatewayNode, Incident, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
@@ -133,6 +134,7 @@ class Node:
         self._alert_tasks: set = set()
         self.header_policy = HeaderPolicy()
         self.siem = SyslogForwarder()
+        self.ml_registry = AnomalyModelRegistry()
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)

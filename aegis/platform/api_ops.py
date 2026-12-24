@@ -20,6 +20,7 @@ from aegis.core.honeypot import DEFAULT_DECOYS
 from aegis.core import apikeys, siem
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
+from aegis.core import mlops
 from aegis.core.reputation import build_reputation
 from aegis.core import soar
 from aegis.db.models import (
@@ -115,6 +116,60 @@ async def ml_threat_intel(request: Request, window_h: int = 24, limit: int = 200
         rows = (await s.execute(query.order_by(Event.id.desc())
                                 .limit(max(100, min(limit, 5000))))).scalars().all()
     return analyze_threats([ev_dict(e) for e in rows])
+
+
+async def _attacker_events(node, p, window_h: int, limit: int) -> list[dict]:
+    since = time.time() - max(1, min(window_h, 720)) * 3600
+    async with node.db.sessions() as s:
+        query = _scoped(select(Event), Event.org_id, p).where(
+            Event.ts >= since, Event.source_ip != "", Event.source_ip != "127.0.0.1",
+            (Event.kind.in_(["waf", "cdn", "threat", "block"])) | (Event.attack != ""))
+        rows = (await s.execute(query.order_by(Event.id.desc())
+                                .limit(max(100, min(limit, 20000))))).scalars().all()
+    return [ev_dict(e) for e in rows]
+
+
+@router.get("/ml/model")
+async def ml_model(request: Request, p: Principal = Depends(principal)):
+    """Status of the persisted, versioned anomaly model (the MLOps registry)."""
+    p.need("analyst")
+    return request.app.state.node.ml_registry.info()
+
+
+@router.post("/ml/train")
+async def ml_train(request: Request, window_h: int = 72, limit: int = 10000,
+                   contamination: float = 0.1, p: Principal = Depends(principal)):
+    """Fit and persist a new anomaly-model version from recent attacker telemetry."""
+    p.need("superadmin")
+    reg = request.app.state.node.ml_registry
+    if not reg.available:
+        raise HTTPException(503, "scikit-learn/joblib not installed on this node")
+    profiles = mlops.profiles_from_events(await _attacker_events(
+        request.app.state.node, p, window_h, limit))
+    if len(profiles) < 8:
+        raise HTTPException(422, f"not enough distinct sources to train (have {len(profiles)}, need 8)")
+    try:
+        card = reg.train(profiles, contamination=max(0.01, min(contamination, 0.5)), actor=p.username)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(422, str(e))
+    await request.app.state.node.audit(p.username, "ml_train", version=card.version, n=card.n_samples)
+    return {"ok": True, "trained": True, "card": mlops.asdict(card)}
+
+
+@router.get("/ml/score")
+async def ml_score(request: Request, window_h: int = 24, limit: int = 5000,
+                   p: Principal = Depends(principal)):
+    """Score current traffic with the PERSISTED model (inference without refit)."""
+    p.need("analyst")
+    reg = request.app.state.node.ml_registry
+    if not reg.ready:
+        return {"ready": False, "note": "no trained model yet - POST /api/ml/train first", "scored": []}
+    profiles = mlops.profiles_from_events(await _attacker_events(
+        request.app.state.node, p, window_h, limit))
+    scored = reg.score(profiles)
+    return {"ready": True, "model_version": reg.card.version, "advisory_only": True,
+            "sources_scored": len(scored), "anomalies": sum(1 for d in scored if d["anomaly"]),
+            "scored": scored[:50]}
 
 
 @router.get("/intel/reputation")
