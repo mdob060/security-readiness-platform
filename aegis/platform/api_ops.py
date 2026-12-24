@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from aegis.core.alerting import Alert
 from aegis.core.compliance import build_compliance
 from aegis.core.honeypot import DEFAULT_DECOYS
+from aegis.core import siem
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core.reputation import build_reputation
@@ -474,6 +475,71 @@ async def headers_update(body: HeadersPatch, request: Request, p: Principal = De
     await node.refresh_cache(force=True)
     await node.audit(p.username, "headers_config", keys=sorted(changes))
     return {"ok": True, "config": _headers_view(node)}
+
+
+SIEM_DEFAULTS = {"enabled": False, "host": "", "port": 514, "facility": 16, "min_severity": "medium"}
+
+
+@router.get("/siem")
+async def siem_state(request: Request, p: Principal = Depends(principal)):
+    """SIEM syslog-forwarding configuration and a sample CEF line."""
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        row = await s.get(Setting, "siem")
+    cfg = {**SIEM_DEFAULTS, **((row.value if row else None) or {})}
+    sample = siem.to_cef(type("E", (), {"ts": time.time(), "kind": "waf", "severity": "high",
+                                        "gateway": node.name, "source_ip": "203.0.113.9", "app": "portal",
+                                        "path": "/login", "rule": "sqli-1", "attack": "T1190",
+                                        "message": "SQL injection blocked"})())
+    return {"config": cfg, "active": node.siem.active, "sample_cef": sample}
+
+
+class SiemPatch(BaseModel):
+    enabled: bool | None = None
+    host: str | None = None
+    port: int | None = Field(None, ge=1, le=65535)
+    facility: int | None = Field(None, ge=0, le=23)
+    min_severity: str | None = Field(None, pattern="^(low|medium|high|critical)$")
+
+
+@router.patch("/siem")
+async def siem_update(body: SiemPatch, request: Request, p: Principal = Depends(principal)):
+    """Configure SIEM syslog forwarding (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "siem")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="siem", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "siem_config", keys=sorted(changes))
+    return {"ok": True, "config": {**SIEM_DEFAULTS, **cur}}
+
+
+@router.get("/export/events")
+async def export_events(request: Request, format: str = "jsonl", limit: int = 500,
+                        p: Principal = Depends(principal)):
+    """Export recent security events for SIEM ingestion as CEF or JSON Lines."""
+    p.need("analyst")
+    node = request.app.state.node
+    fmt = "cef" if format.lower() == "cef" else "jsonl"
+    limit = max(1, min(limit, 5000))
+    async with node.db.sessions() as s:
+        q = _scoped(select(Event), Event.org_id, p).order_by(Event.id.desc()).limit(limit)
+        rows = list(reversed((await s.execute(q)).scalars().all()))
+    body = siem.export(rows, fmt)
+    media = "text/plain; charset=utf-8" if fmt == "cef" else "application/x-ndjson"
+    fname = f"aegis-events.{'cef' if fmt == 'cef' else 'jsonl'}"
+    return Response(body, media_type=media,
+                    headers={"content-disposition": f'attachment; filename="{fname}"',
+                             "x-aegis-export-count": str(len(rows))})
 
 
 @router.get("/events/stream")

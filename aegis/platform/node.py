@@ -36,6 +36,7 @@ from aegis.core.ratelimit import DdosGuard
 from aegis.core.alerting import Alert, Notifier
 from aegis.core.headers import HeaderPolicy
 from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
+from aegis.core.siem import SyslogForwarder
 from aegis.core.threatfeeds import ThreatIntelAggregator
 from aegis.db.models import Event, GatewayNode, Incident, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
 from aegis.db.session import Database
@@ -131,6 +132,7 @@ class Node:
         self.notifier = Notifier()
         self._alert_tasks: set = set()
         self.header_policy = HeaderPolicy()
+        self.siem = SyslogForwarder()
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)
@@ -194,6 +196,14 @@ class Node:
                 task.add_done_callback(self._alert_tasks.discard)
         except Exception:  # pragma: no cover - alerting must never break the request path
             pass
+        # optional SIEM syslog forwarding (dormant unless configured); fire-and-forget
+        try:
+            if self.siem.should_forward(severity):
+                t = asyncio.ensure_future(asyncio.to_thread(self.siem.forward, ev))
+                self._alert_tasks.add(t)
+                t.add_done_callback(self._alert_tasks.discard)
+        except Exception:  # pragma: no cover - forwarding must never break the request path
+            pass
 
     async def audit(self, actor: str, action: str, **data) -> None:
         await self.log.append({"type": "audit", "actor": actor, "action": action, "gateway": self.name,
@@ -212,6 +222,7 @@ class Node:
             hp_cfg = await s.get(Setting, "honeypot")
             alert_cfg = await s.get(Setting, "alerting")
             hdr_cfg = await s.get(Setting, "headers")
+            siem_cfg = await s.get(Setting, "siem")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
@@ -224,6 +235,7 @@ class Node:
         self.notifier = Notifier.from_config(alert_cfg.value if alert_cfg else None,
                                              client=getattr(self.notifier, "client", None))
         self.header_policy = HeaderPolicy.from_config(hdr_cfg.value if hdr_cfg else None)
+        self.siem = SyslogForwarder.from_config(siem_cfg.value if siem_cfg else None)
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}
