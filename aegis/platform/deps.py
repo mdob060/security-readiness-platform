@@ -16,7 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 
-from aegis.db.models import MobileDevice, Organization, Session, User
+from aegis.core import apikeys
+from aegis.db.models import ApiKey, MobileDevice, Organization, Session, User
 from aegis.platform.agent import Ctx
 from aegis.platform.security import COOKIE, RANK, SESSION_IDLE, SESSION_MAX, token_hash
 
@@ -29,10 +30,18 @@ class Principal:
     org_id: int | None  # the tenant the request is scoped to (None = all tenants)
     home_org: int | None  # the user's own organization
     device_id: int | None = None  # set when the request comes from a paired mobile device
+    api_key_id: int | None = None  # set when the request is authenticated by a service-account API key
+    scopes: list | None = None  # None = full access (human/session); a list = a scoped API key
 
     @property
     def rank(self) -> int:
         return RANK[self.role]
+
+    def need_scope(self, scope: str) -> None:
+        """Enforce a fine-grained scope. Human and session principals (scopes is
+        None) have every scope; a scoped API key must list the scope explicitly."""
+        if self.scopes is not None and scope not in self.scopes:
+            raise HTTPException(403, f"API key missing scope '{scope}'")
 
     def ctx(self) -> Ctx:
         return Ctx(f"{self.role}:{self.username}", self.rank, self.org_id)
@@ -99,10 +108,14 @@ async def principal(request: Request) -> Principal:
     node = request.app.state.node
     token = request.headers.get("x-aegis-admin-token")
     bearer = request.headers.get("authorization", "")
+    api_key_raw = request.headers.get("x-api-key") or (
+        bearer[7:] if bearer.startswith("Bearer aegk_") else "")
     if token and node.cfg.admin_token and hmac.compare_digest(token, node.cfg.admin_token):
         p = Principal(None, "automation", "superadmin", None, None)
     elif bearer.startswith("Bearer aegm_"):
         p = await _device_principal(request, bearer[7:])
+    elif api_key_raw.startswith(apikeys.PREFIX):
+        p = await _apikey_principal(request, api_key_raw)
     else:
         raw = request.cookies.get(COOKIE)
         if not raw:
@@ -193,6 +206,29 @@ def verify_device_signature(public_key_b64: str, header: str, method: str, path:
     except (InvalidSignature, ValueError):
         return "bad device signature"
     return None
+
+
+async def _apikey_principal(request: Request, raw: str) -> Principal:
+    node = request.app.state.node
+    parsed = apikeys.parse(raw)
+    if not parsed:
+        raise HTTPException(401, "malformed API key")
+    pid, secret = parsed
+    now = time.time()
+    async with node.db.sessions() as s:
+        key = await s.scalar(select(ApiKey).where(ApiKey.prefix == pid, ApiKey.revoked.is_(False)))
+    if key is None or not hmac.compare_digest(key.token_hash, apikeys.hash_secret(secret)):
+        raise HTTPException(401, "invalid API key")
+    if key.expires_at is not None and now > key.expires_at:
+        raise HTTPException(401, "API key expired")
+    if not key.last_used_at or now - key.last_used_at > 30:  # throttle the write
+        async with node.db.write_lock:
+            async with node.db.sessions() as s, s.begin():
+                row = await s.get(ApiKey, key.id)
+                if row:
+                    row.last_used_at = now
+    return Principal(None, f"apikey:{key.name}", key.role, key.org_id, key.org_id,
+                     api_key_id=key.id, scopes=list(key.scopes or []))
 
 
 async def _device_principal(request: Request, raw: str) -> Principal:

@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from aegis.core.alerting import Alert
 from aegis.core.compliance import build_compliance
 from aegis.core.honeypot import DEFAULT_DECOYS
-from aegis.core import siem
+from aegis.core import apikeys, siem
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core.reputation import build_reputation
@@ -38,8 +38,10 @@ from aegis.db.models import (
     User,
     VirtualPatch,
     WebAuthnCredential,
+    ApiKey,
 )
 from aegis.platform.deps import Principal, principal
+from aegis.platform.security import RANK
 from aegis.platform.intel import ATTACK, CHECKS, describe
 from aegis.platform.scanner import MAX_DISCOVERY_HOSTS, TARGET_MODELS
 
@@ -528,6 +530,7 @@ async def export_events(request: Request, format: str = "jsonl", limit: int = 50
                         p: Principal = Depends(principal)):
     """Export recent security events for SIEM ingestion as CEF or JSON Lines."""
     p.need("analyst")
+    p.need_scope("export")      # scoped API keys must hold the 'export' scope
     node = request.app.state.node
     fmt = "cef" if format.lower() == "cef" else "jsonl"
     limit = max(1, min(limit, 5000))
@@ -540,6 +543,73 @@ async def export_events(request: Request, format: str = "jsonl", limit: int = 50
     return Response(body, media_type=media,
                     headers={"content-disposition": f'attachment; filename="{fname}"',
                              "x-aegis-export-count": str(len(rows))})
+
+
+def _apikey_view(k: ApiKey, now: float) -> dict:
+    return {"id": k.id, "org_id": k.org_id, "name": k.name, "prefix": k.prefix, "role": k.role,
+            "scopes": k.scopes or [], "created_by": k.created_by, "created_at": k.created_at,
+            "last_used_at": k.last_used_at, "expires_at": k.expires_at, "revoked": k.revoked,
+            "expired": bool(k.expires_at and now > k.expires_at)}
+
+
+class ApiKeyCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    role: str = Field("analyst", pattern="^(viewer|analyst|org_admin|superadmin)$")
+    scopes: list[str] = Field(default_factory=lambda: ["events:read", "export"])
+    expires_days: int | None = Field(None, ge=1, le=3650)
+
+
+@router.get("/apikeys")
+async def apikeys_list(request: Request, p: Principal = Depends(principal)):
+    """List service-account API keys (never returns a secret)."""
+    p.need("org_admin")
+    node = request.app.state.node
+    now = time.time()
+    async with node.db.sessions() as s:
+        q = _scoped(select(ApiKey), ApiKey.org_id, p).order_by(ApiKey.id.desc())
+        keys = (await s.execute(q)).scalars().all()
+    return {"keys": [_apikey_view(k, now) for k in keys], "valid_scopes": list(apikeys.VALID_SCOPES)}
+
+
+@router.post("/apikeys")
+async def apikeys_create(body: ApiKeyCreate, request: Request, p: Principal = Depends(principal)):
+    """Create a service-account API key. The full key is returned ONCE and never stored."""
+    p.need("org_admin")
+    if RANK[body.role] > p.rank:
+        raise HTTPException(403, "cannot create a key with a higher role than your own")
+    bad = [s for s in body.scopes if s not in apikeys.VALID_SCOPES]
+    if bad:
+        raise HTTPException(400, f"unknown scope(s): {bad}")
+    # an admin's keys are bound to their own organization; a superadmin's follow the selected scope
+    org_id = p.org_id
+    full, prefix, h = apikeys.generate()
+    expires_at = (time.time() + body.expires_days * 86400) if body.expires_days else None
+    node = request.app.state.node
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            k = ApiKey(org_id=org_id, name=body.name, prefix=prefix, token_hash=h, role=body.role,
+                       scopes=body.scopes, created_by=p.username, expires_at=expires_at)
+            s.add(k)
+            await s.flush()
+            kid = k.id
+    await node.audit(p.username, "apikey_create", name=body.name, role=body.role, scopes=body.scopes)
+    return {"ok": True, "id": kid, "prefix": prefix, "key": full,
+            "warning": "store this key now - it will not be shown again"}
+
+
+@router.delete("/apikeys/{key_id}")
+async def apikeys_revoke(key_id: int, request: Request, p: Principal = Depends(principal)):
+    """Revoke (disable) a service-account API key."""
+    p.need("org_admin")
+    node = request.app.state.node
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            k = await s.get(ApiKey, key_id)
+            if k is None or not p.can_see(k.org_id):
+                raise HTTPException(404, "unknown API key")
+            k.revoked = True
+    await node.audit(p.username, "apikey_revoke", key_id=key_id)
+    return {"ok": True, "id": key_id, "revoked": True}
 
 
 @router.get("/events/stream")
