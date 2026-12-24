@@ -6,6 +6,7 @@ webauthn>=3.1
 pydantic>=2.7
 python-multipart>=0.0.9
 sqlalchemy[asyncio]>=2.0.30
+alembic>=1.13
 asyncpg>=0.29
 aiosqlite>=0.20
 prometheus-client>=0.20
