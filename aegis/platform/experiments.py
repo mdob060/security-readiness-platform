@@ -80,6 +80,11 @@ class ExperimentRunner:
         self.lines, self.results = [], []
         gw = self.cdn.gw
         gw.drill += 1
+        # The resilience suite deliberately generates burst/stress traffic from one
+        # source; suppress the inline DDoS guard for the duration so it measures the
+        # gateway's own behaviour rather than auto-blocking the benchmark client.
+        _ddos_prev = getattr(self.node, "ddos_enabled", True)
+        self.node.ddos_enabled = False
         try:
             self.say(f"$ aegis-lab experiments --n {self.n}", "cmd")
             for exp in (self.e1_cdn_failover, self.e2_tamper, self.e3_bad_signature, self.e4_replay,
@@ -95,6 +100,7 @@ class ExperimentRunner:
                     await self.cdn.lab.reset()
         finally:
             gw.drill -= 1
+            self.node.ddos_enabled = _ddos_prev
             self.running = False
         summary = self.summary()
         report = {"ts": time.time(), "duration_s": round(time.time() - self.started, 1), "n": self.n,

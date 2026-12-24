@@ -225,6 +225,13 @@ def create_app(cfg: Config) -> FastAPI:
             return FileResponse(index, headers={"cache-control": "no-cache"})
         return JSONResponse({"detail": "console not built - run `make web`"}, status_code=404)
 
+    # Optional OpenTelemetry tracing (no-op unless an exporter is configured).
+    try:
+        from aegis.core.tracing import setup_tracing
+        setup_tracing(app, service_name=f"aegis-{node.name}")
+    except Exception as exc:  # tracing must never break the gateway
+        logging.getLogger("aegis.platform").warning("tracing disabled: %s", exc)
+
     return app
 
 
