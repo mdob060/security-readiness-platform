@@ -20,6 +20,7 @@ const GROUPS: { ar: string; en: string; items: Item[] }[] = [
     { to: "/intel", icon: <BrainCircuit size={17} />, ar: "تحليلات الذكاء الاصطناعي", en: "AI Threat Analytics", role: "analyst" },
     { to: "/threat-intel", icon: <Crosshair size={17} />, ar: "استخبارات التهديد", en: "Threat Intelligence", role: "analyst" },
     { to: "/soar", icon: <Workflow size={17} />, ar: "الاستجابة الآلية SOAR", en: "SOAR Response", role: "analyst" },
+    { to: "/compliance", icon: <ShieldCheck size={17} />, ar: "الامتثال", en: "Compliance", role: "analyst" },
   ] },
   { ar: "البنية والمؤسسات", en: "Infrastructure", items: [
     { to: "/cluster", icon: <Server size={17} />, ar: "مجموعة البوابات", en: "Gateway Cluster" },

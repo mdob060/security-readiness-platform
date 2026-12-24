@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from aegis.core.compliance import build_compliance
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core.reputation import build_reputation
@@ -30,7 +31,9 @@ from aegis.db.models import (
     ProtectedApp,
     Scan,
     Setting,
+    User,
     VirtualPatch,
+    WebAuthnCredential,
 )
 from aegis.platform.deps import Principal, principal
 from aegis.platform.intel import ATTACK, CHECKS, describe
@@ -134,6 +137,60 @@ async def threat_reputation(request: Request, window_h: int = 72, limit: int = 4
             if any(addr in n for n in nets):
                 blocklisted.add(ip)
     return build_reputation(events, blocklisted)
+
+
+@router.get("/compliance")
+async def compliance_posture(request: Request, p: Principal = Depends(principal)):
+    """Map live platform state to NIST CSF 2.0 and OWASP control families."""
+    p.need("analyst")
+    st = P(request)
+    node = st.node
+    ov = await st.platform.overview(p.org_id)
+    k = ov["kpis"]
+    now = time.time()
+    try:
+        import sklearn  # noqa: F401
+        ml_available = True
+    except Exception:
+        ml_available = False
+    async with node.db.sessions() as s:
+        apps_total = await s.scalar(_scoped(select(func.count(ProtectedApp.id)), ProtectedApp.org_id, p)) or 0
+        apps_enforce = await s.scalar(_scoped(select(func.count(ProtectedApp.id))
+                                              .where(ProtectedApp.waf_mode == "enforce"),
+                                              ProtectedApp.org_id, p)) or 0
+        scans_done = await s.scalar(_scoped(select(func.count(Scan.id)).where(Scan.status == "done"),
+                                            Scan.org_id, p)) or 0
+        total_users = await s.scalar(_scoped(select(func.count(User.id)), User.org_id, p)) or 0
+        mfa_users = await s.scalar(_scoped(select(func.count(User.id)).where(User.totp_secret.isnot(None)),
+                                           User.org_id, p)) or 0
+        pk_q = (select(func.count(func.distinct(WebAuthnCredential.user_id)))
+                .select_from(WebAuthnCredential).join(User, User.id == WebAuthnCredential.user_id))
+        passkey_users = await s.scalar(_scoped(pk_q, User.org_id, p)) or 0
+        ip_blocks = await s.scalar(_scoped(select(func.count(IpBlock.id)), IpBlock.org_id, p)) or 0
+        incidents_total = await s.scalar(_scoped(select(func.count(Incident.id)), Incident.org_id, p)) or 0
+        events_recent = await s.scalar(_scoped(select(func.count(Event.id)).where(Event.ts > now - 3600),
+                                               Event.org_id, p)) or 0
+        soar_val = await s.get(Setting, soar.SETTING_KEY)
+    soar_enabled = sum(1 for pb in soar.load(soar_val.value if soar_val else None) if pb["enabled"])
+    with contextlib.suppress(Exception):
+        await node.log.sync()
+    audit_size = node.log.size
+    audit_verified = False
+    with contextlib.suppress(Exception):
+        audit_verified = bool(await node.log.verify())
+
+    signals = {
+        "assets": k["assets"], "apps_total": apps_total, "apps_enforce": apps_enforce,
+        "orgs": k["organizations"], "scans_done": scans_done, "last_scan": k.get("last_scan_score") is not None,
+        "open_findings": k["open_findings"], "shielded": k["shielded_findings"],
+        "total_users": total_users, "mfa_users": mfa_users, "passkey_users": passkey_users,
+        "cdn_enabled": bool(st.cdn.enabled), "ip_blocks": ip_blocks,
+        "soar_enabled": soar_enabled, "open_incidents": k["open_incidents"], "incidents_total": incidents_total,
+        "events_recent": events_recent > 0, "ml_available": ml_available,
+        "gateways_total": k["gateways_total"], "gateways_healthy": k["gateways_healthy"],
+        "audit_size": audit_size, "audit_verified": audit_verified,
+    }
+    return build_compliance(signals)
 
 
 @router.get("/soar")
