@@ -21,6 +21,7 @@
 @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
 @keyframes dash { to { stroke-dashoffset: -24; } }
 @keyframes blink { 50% { opacity: 0; } }
+@keyframes fadein { 0% { opacity: 0; transform: translateY(-4px); background: rgba(34,211,238,0.10); } 100% { opacity: 1; transform: translateY(0); background: transparent; } }
 
 html, body, #root { height: 100%; }
 body {

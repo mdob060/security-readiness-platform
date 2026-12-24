@@ -91,6 +91,36 @@ async def principal(request: Request) -> Principal:
     return p
 
 
+async def ws_principal(websocket) -> Principal | None:
+    """Authenticate a WebSocket from the session cookie (read-only live stream).
+
+    Returns a scoped :class:`Principal`, or ``None`` when the caller is not
+    authenticated so the endpoint can close with a policy-violation code.
+    """
+    node = websocket.app.state.node
+    raw = websocket.cookies.get(COOKIE)
+    if not raw:
+        return None
+    now = time.time()
+    async with node.db.sessions() as s:
+        sess = await s.get(Session, token_hash(raw))
+        user = await s.get(User, sess.user_id) if sess else None
+    if not sess or not user or not user.active or now - sess.seen_at > SESSION_IDLE \
+            or now - sess.created_at > SESSION_MAX:
+        return None
+    p = Principal(user, user.username, user.role, user.org_id, user.org_id)
+    if p.role == "superadmin" and p.home_org is None:
+        slug = websocket.query_params.get("org")
+        if slug and slug != "all":
+            org = node.orgs.get(slug)
+            if org is None:
+                async with node.db.sessions() as s:
+                    org = await s.scalar(select(Organization).where(Organization.slug == slug))
+            if org is not None:
+                p.org_id = org.id
+    return p
+
+
 # ---------------------------------------------------------------------------- paired mobile devices
 SIG_WINDOW_S = 120
 

@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.middleware.cors import CORSMiddleware
@@ -161,6 +162,35 @@ def create_app(cfg: Config) -> FastAPI:
     app.include_router(api_mobile.router)
     app.include_router(api_ops.router)
     app.include_router(dataplane.router)
+
+    @app.websocket("/api/stream")
+    async def live_stream(websocket: WebSocket):
+        """Real-time security-event feed. Each client receives only events for
+        the tenant it is scoped to (superadmins see every tenant)."""
+        from aegis.platform.deps import ws_principal
+        p = await ws_principal(websocket)
+        if p is None:
+            await websocket.close(code=1008)  # policy violation: not authenticated
+            return
+        await websocket.accept()
+        sub = node.bus.subscribe()
+        await websocket.send_json({"type": "hello", "node": node.name, "leader": node.is_leader,
+                                   "scope": p.org_id, "ts": time.time()})
+        try:
+            while True:
+                event = await sub.get(timeout=20.0)
+                if event is None:  # keep-alive so proxies do not drop an idle socket
+                    await websocket.send_json({"type": "ping", "subs": node.bus.subscribers})
+                    continue
+                if p.org_id is not None and event.get("org_id") not in (None, p.org_id):
+                    continue  # tenant isolation on the live stream
+                await websocket.send_json({"type": "event", **event})
+        except WebSocketDisconnect:
+            pass
+        except Exception as exc:  # pragma: no cover - client vanished mid-send
+            log.debug("live stream closed: %s", exc)
+        finally:
+            sub.close()
 
     # ------------------------------------------------------------------ single-page app
     index = static_dir / "index.html"

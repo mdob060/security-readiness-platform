@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Activity, AlertTriangle, Bug, Building2, Gauge, Network, Radar, Server, ShieldCheck, ShieldOff, Zap } from "lucide-react";
-import { usePoll, useI18n } from "../lib/hooks";
+import { usePoll, useI18n, useLiveStream } from "../lib/hooks";
 import { ago, fmtTime, num } from "../lib/api";
 import { Badge, Card, Dot, Empty, PageHeader, ScoreRing, SevBadge, Stat } from "../components/ui";
 import { GatewayRail } from "./Cluster";
@@ -25,7 +25,12 @@ export const chartTip = {
 export default function Dashboard() {
   const { tr } = useI18n();
   const { data } = usePoll<Overview>("/api/overview", 4000);
-  const ev = usePoll<{ events: any[] }>("/api/events?limit=12", 4000);
+  const ev = usePoll<{ events: any[] }>("/api/events?limit=12", 8000);
+  const live = useLiveStream(40);
+  // Prefer the real-time WebSocket feed; fall back to the polled list until the first event streams in.
+  const feed = live.events.length
+    ? live.events
+    : (ev.data?.events || []).map((e: any) => ({ ...e, _k: e.id }));
   const k = data?.kpis || {};
   const sev = Object.entries(k.findings_by_severity || {}).map(([name, value]) => ({ name, value: value as number }));
   const traffic = (data?.traffic || []).map((p) => ({ ...p, time: new Date(p.t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }));
@@ -157,17 +162,38 @@ export default function Dashboard() {
           </div>
         </Card>
 
-        <Card title={tr("الأحداث المباشرة", "Live events")} icon={<Activity size={16} />} bodyClass="p-0">
+        <Card
+          title={tr("الأحداث المباشرة", "Live events")}
+          icon={<Activity size={16} />}
+          bodyClass="p-0"
+          actions={
+            <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider" dir="ltr">
+              <span className={`inline-block h-2 w-2 rounded-full ${
+                live.status === "live" ? "bg-emerald-400 animate-pulse shadow-[0_0_8px_2px_rgba(52,211,153,0.7)]"
+                : live.status === "connecting" ? "bg-amber-400 animate-pulse" : "bg-slate-500"}`} />
+              <span className={live.status === "live" ? "text-emerald-300" : live.status === "connecting" ? "text-amber-300" : "text-slate-400"}>
+                {live.status === "live" ? tr("مباشر", "LIVE") : live.status === "connecting" ? tr("جارٍ الاتصال", "CONNECTING") : tr("غير متصل", "OFFLINE")}
+              </span>
+              {live.count > 0 && <span className="text-slate-500">· {num(live.count)}</span>}
+            </span>
+          }
+        >
           <div className="max-h-72 divide-y divide-white/5 overflow-auto scrollbar-thin">
-            {ev.data?.events?.map((e) => (
-              <div key={e.id} className="flex gap-3 px-4 py-2.5 text-xs">
+            {feed.length ? feed.map((e: any, i: number) => (
+              <div key={e._k ?? `${e.ts}-${i}`} className={`flex gap-3 px-4 py-2.5 text-xs ${i === 0 && live.events.length ? "animate-[fadein_0.5s_ease]" : ""}`}>
                 <SevBadge sev={e.severity} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-slate-200" title={e.message}>{e.message}</div>
-                  <div className="mt-0.5 text-slate-500" dir="ltr">{e.kind} · {e.gateway} · {fmtTime(e.ts)} ({ago(e.ts)})</div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-slate-500" dir="ltr">
+                    <span>{e.kind}</span>
+                    {e.attack && <span className="text-violet-300">· {e.attack}</span>}
+                    {e.source_ip && <span className="font-mono">· {e.source_ip}</span>}
+                    <span>· {e.gateway}</span>
+                    <span>· {fmtTime(e.ts)} ({ago(e.ts)})</span>
+                  </div>
                 </div>
               </div>
-            )) || <div className="p-4"><Empty>…</Empty></div>}
+            )) : <div className="p-4"><Empty>{tr("بانتظار الأحداث…", "Waiting for events…")}</Empty></div>}
           </div>
         </Card>
       </div>

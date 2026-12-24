@@ -31,6 +31,7 @@ from sqlalchemy.exc import IntegrityError
 
 from aegis import __version__
 from aegis.core.crypto import SigningKey, TrustStore
+from aegis.core.eventbus import EventBus
 from aegis.db.models import Event, GatewayNode, IpBlock, Lease, Organization, ProtectedApp, Traffic, VirtualPatch
 from aegis.db.session import Database
 from aegis.platform.translog import SharedLog
@@ -138,6 +139,8 @@ class Node:
         self.totals = {"requests": 0, "blocked": 0}
         self.node_states: dict[str, str] = {}
         self.leader_name: str | None = None
+        # real-time fan-out of security events to the live console (WebSocket) stream
+        self.bus = EventBus()
 
     def gateway_url(self, org_slug: str, app_slug: str) -> str:
         """Public path of a protected app on this very node (used by the scanner's 'gateway' route)."""
@@ -159,6 +162,13 @@ class Node:
                                        "message": message[:300], **({"data": data} if data else {})})
         except Exception as exc:  # never let logging break the request path
             log.warning("emit failed: %s", exc)
+        # real-time fan-out to the live console stream (never blocks the request path)
+        try:
+            self.bus.publish({"ts": ev.ts, "org_id": org_id, "kind": kind, "severity": severity,
+                              "gateway": self.name, "source_ip": ev.source_ip, "app": ev.app, "path": ev.path,
+                              "rule": ev.rule, "attack": attack, "message": ev.message})
+        except Exception:  # pragma: no cover - fan-out is best-effort
+            pass
 
     async def audit(self, actor: str, action: str, **data) -> None:
         await self.log.append({"type": "audit", "actor": actor, "action": action, "gateway": self.name,
