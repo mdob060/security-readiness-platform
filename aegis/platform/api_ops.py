@@ -667,6 +667,48 @@ async def apikeys_revoke(key_id: int, request: Request, p: Principal = Depends(p
     return {"ok": True, "id": key_id, "revoked": True}
 
 
+def _bots_view(node) -> dict:
+    bp = node.bot_policy
+    demo = bp.classify({"user-agent": "python-requests/2.32"})
+    return {"mode": bp.mode, "block_categories": list(bp.block_categories),
+            "allow_crawlers": bp.allow_crawlers, "enabled": bp.enabled,
+            "sample": {"category": demo.category, "is_bot": demo.is_bot,
+                       "score": demo.score, "reasons": demo.reasons}}
+
+
+class BotsPatch(BaseModel):
+    mode: str | None = Field(None, pattern="^(off|monitor|block)$")
+    block_categories: list[str] | None = None
+    allow_crawlers: bool | None = None
+
+
+@router.get("/bots")
+async def bots_state(request: Request, p: Principal = Depends(principal)):
+    """Bot / automation detection policy and a sample classification."""
+    p.need("analyst")
+    return {"config": _bots_view(request.app.state.node)}
+
+
+@router.patch("/bots")
+async def bots_update(body: BotsPatch, request: Request, p: Principal = Depends(principal)):
+    """Configure bot detection (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "bots")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="bots", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "bots_config", keys=sorted(changes))
+    return {"ok": True, "config": _bots_view(node)}
+
+
 @router.get("/events/stream")
 async def stream(request: Request, p: Principal = Depends(principal)):
     """Server-Sent Events: live security events (works across all gateways - reads the shared DB)."""

@@ -36,6 +36,7 @@ from aegis.core.ratelimit import DdosGuard
 from aegis.core.alerting import Alert, Notifier
 from aegis.core.headers import HeaderPolicy
 from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
+from aegis.core.botdetect import BotPolicy
 from aegis.core.mlops import AnomalyModelRegistry
 from aegis.core.siem import SyslogForwarder
 from aegis.core.threatfeeds import ThreatIntelAggregator
@@ -135,6 +136,7 @@ class Node:
         self.header_policy = HeaderPolicy()
         self.siem = SyslogForwarder()
         self.ml_registry = AnomalyModelRegistry()
+        self.bot_policy = BotPolicy()
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)
@@ -225,6 +227,7 @@ class Node:
             alert_cfg = await s.get(Setting, "alerting")
             hdr_cfg = await s.get(Setting, "headers")
             siem_cfg = await s.get(Setting, "siem")
+            bots_cfg = await s.get(Setting, "bots")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
@@ -238,6 +241,7 @@ class Node:
                                              client=getattr(self.notifier, "client", None))
         self.header_policy = HeaderPolicy.from_config(hdr_cfg.value if hdr_cfg else None)
         self.siem = SyslogForwarder.from_config(siem_cfg.value if siem_cfg else None)
+        self.bot_policy = BotPolicy.from_config(bots_cfg.value if bots_cfg else None)
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}

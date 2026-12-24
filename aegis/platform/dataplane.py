@@ -57,6 +57,21 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
         node.count(o.id, True, (time.perf_counter() - t0) * 1000)
         ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
         return blocked_page("Too many requests - automatically blocked (DDoS guard).", ref, 429)
+    # Bot / automation detection: classify the client from its User-Agent and the
+    # browser headers a genuine browser sends. In 'block' mode disallowed categories
+    # are refused; in 'monitor' mode the verdict is only recorded. Scanner is exempt.
+    if node.bot_policy.enabled and not is_scan:
+        bv = node.bot_policy.classify(request.headers)
+        if bv.is_bot:
+            if node.bot_policy.should_block(bv):
+                await node.emit("bot", f"Automated client blocked: {bv.category}", severity="medium",
+                                source_ip=ip, app=a.slug, path="/" + path, rule=bv.category, attack="T1595")
+                node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+                ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
+                return blocked_page("Automated client blocked by bot policy.", ref, 403)
+            if node.bot_policy.mode == "monitor":
+                await node.emit("bot", f"Automation detected: {bv.category}", severity="low",
+                                source_ip=ip, app=a.slug, path="/" + path, rule=bv.category)
     body = await request.body()
     if len(body) > MAX_BODY:
         return blocked_page("request body too large", "size", 413)
