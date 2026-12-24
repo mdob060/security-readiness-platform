@@ -20,6 +20,7 @@ const Threats = lazy(() => import("./pages/Threats"));
 const Incidents = lazy(() => import("./pages/Incidents"));
 const Agent = lazy(() => import("./pages/Agent"));
 const Intel = lazy(() => import("./pages/Intel"));
+const ThreatIntel = lazy(() => import("./pages/ThreatIntel"));
 const Cdn = lazy(() => import("./pages/Cdn"));
 const Log = lazy(() => import("./pages/Log"));
 const Experiments = lazy(() => import("./pages/Experiments"));
@@ -57,6 +58,7 @@ function Protected() {
             <Route path="/incidents" element={<Incidents />} />
             <Route path="/agent" element={<Agent />} />
             <Route path="/intel" element={<Intel />} />
+            <Route path="/threat-intel" element={<ThreatIntel />} />
             <Route path="/cdn" element={<Cdn />} />
             <Route path="/log" element={<Log />} />
             <Route path="/experiments" element={<Experiments />} />

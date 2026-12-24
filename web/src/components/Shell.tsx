@@ -4,7 +4,7 @@ import { NavLink, useNavigate } from "react-router-dom";
 import {
   Activity, Bot, Boxes, Building2, ClipboardList, FileText, FlaskConical, GraduationCap, Info, KeyRound, LayoutDashboard,
   LogOut, Network, Radar, ScrollText, Server, ShieldAlert, ShieldCheck, Siren, Bug, Users, Globe2, Bell, Languages, Menu,
-  BrainCircuit,
+  BrainCircuit, Crosshair,
 } from "lucide-react";
 import { api, getScope, post, setScope } from "../lib/api";
 import { can, useI18n, useMe, usePoll } from "../lib/hooks";
@@ -18,6 +18,7 @@ const GROUPS: { ar: string; en: string; items: Item[] }[] = [
     { to: "/incidents", icon: <Siren size={17} />, ar: "الحوادث", en: "Incidents" },
     { to: "/agent", icon: <Bot size={17} />, ar: "الوكيل الذكي (AI)", en: "AI SOC Agent" },
     { to: "/intel", icon: <BrainCircuit size={17} />, ar: "تحليلات الذكاء الاصطناعي", en: "AI Threat Analytics", role: "analyst" },
+    { to: "/threat-intel", icon: <Crosshair size={17} />, ar: "استخبارات التهديد", en: "Threat Intelligence", role: "analyst" },
   ] },
   { ar: "البنية والمؤسسات", en: "Infrastructure", items: [
     { to: "/cluster", icon: <Server size={17} />, ar: "مجموعة البوابات", en: "Gateway Cluster" },

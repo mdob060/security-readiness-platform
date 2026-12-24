@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -14,6 +15,7 @@ from sqlalchemy import func, select
 
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
+from aegis.core.reputation import build_reputation
 from aegis.db.models import (
     AgentAction,
     Asset,
@@ -103,6 +105,34 @@ async def ml_threat_intel(request: Request, window_h: int = 24, limit: int = 200
         rows = (await s.execute(query.order_by(Event.id.desc())
                                 .limit(max(100, min(limit, 5000))))).scalars().all()
     return analyze_threats([ev_dict(e) for e in rows])
+
+
+@router.get("/intel/reputation")
+async def threat_reputation(request: Request, window_h: int = 72, limit: int = 4000,
+                            p: Principal = Depends(principal)):
+    """Threat intelligence: per-source-IP reputation dossiers across tenants."""
+    p.need("analyst")
+    node = request.app.state.node
+    since = time.time() - max(1, min(window_h, 720)) * 3600
+    async with node.db.sessions() as s:
+        query = _scoped(select(Event), Event.org_id, p).where(
+            Event.ts >= since, Event.source_ip != "", Event.source_ip != "127.0.0.1",
+            (Event.kind.in_(["waf", "cdn", "threat", "block"])) | (Event.attack != ""))
+        rows = (await s.execute(query.order_by(Event.id.desc())
+                                .limit(max(100, min(limit, 8000))))).scalars().all()
+        blocks = (await s.execute(_scoped(select(IpBlock), IpBlock.org_id, p))).scalars().all()
+    events = [ev_dict(e) for e in rows]
+    nets = []
+    for b in blocks:
+        with contextlib.suppress(ValueError):
+            nets.append(ipaddress.ip_network(b.cidr, strict=False))
+    blocklisted = set()
+    for ip in {e["source_ip"] for e in events}:
+        with contextlib.suppress(ValueError):
+            addr = ipaddress.ip_address(ip)
+            if any(addr in n for n in nets):
+                blocklisted.add(ip)
+    return build_reputation(events, blocklisted)
 
 
 @router.get("/events/stream")
