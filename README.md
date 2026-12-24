@@ -1,5 +1,7 @@
 # AEGIS v4: Zero-Trust Multi-CDN & Multi-Tenant Security Platform
 
+[![CI](https://github.com/mdob060/security-readiness-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/mdob060/security-readiness-platform/actions/workflows/ci.yml)
+
 **Graduation project 2027.** Student: **Mohamed Ahmed Ammar Dob** (محمد أحمد عمار الدب), ID 0121231123886.
 
 > **منصة حماية للمؤسسات وشبكاتها.** It has three gateways at least: if one fails, the next one takes over automatically.
