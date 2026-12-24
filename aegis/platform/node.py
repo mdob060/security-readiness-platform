@@ -33,6 +33,7 @@ from aegis import __version__
 from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.eventbus import EventBus
 from aegis.core.ratelimit import DdosGuard
+from aegis.core.threatfeeds import ThreatIntelAggregator
 from aegis.db.models import Event, GatewayNode, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
 from aegis.db.session import Database
 from aegis.platform.translog import SharedLog
@@ -120,6 +121,7 @@ class Node:
         self.log = SharedLog(db, cfg.audit_key or SigningKey.generate("aegis-audit"))
         self.waf = WafEngine()
         self.ddos = DdosGuard()
+        self.threatfeeds = ThreatIntelAggregator.from_env()
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)

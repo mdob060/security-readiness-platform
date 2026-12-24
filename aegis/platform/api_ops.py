@@ -136,7 +136,25 @@ async def threat_reputation(request: Request, window_h: int = 72, limit: int = 4
             addr = ipaddress.ip_address(ip)
             if any(addr in n for n in nets):
                 blocklisted.add(ip)
-    return build_reputation(events, blocklisted)
+    result = build_reputation(events, blocklisted)
+    # Optional enrichment with external threat-intelligence feeds (dormant unless
+    # an AbuseIPDB / OTX API key is configured).
+    feeds = node.threatfeeds
+    result["feeds"] = {"enabled": feeds.enabled, "sources": feeds.sources}
+    if feeds.enabled:
+        top_ips = [d["source_ip"] for d in result["dossiers"]
+                   if d["verdict"] in ("malicious", "suspicious")][:25]
+        with contextlib.suppress(Exception):
+            ext = await feeds.enrich(top_ips)
+            for d in result["dossiers"]:
+                hit = ext.get(d["source_ip"])
+                if hit:
+                    d["feeds"] = hit["sources"]
+                    if hit["listed"]:
+                        d["reputation"] = min(100, d["reputation"] + 10)
+                        d["signals"] = d.get("signals", []) + [
+                            "listed on external feed(s): " + ", ".join(s["source"] for s in hit["sources"])]
+    return result
 
 
 @router.get("/compliance")

@@ -9,10 +9,12 @@ type Dossier = {
   techniques: string[]; targets: string[]; endpoints: number; tenants: number;
   severity_counts: Record<string, number>; max_severity: string; blocked_events: number;
   blocklisted: boolean; first_seen: number; last_seen: number; signals: string[];
+  feeds?: { source: string; score: number; detail: string; url: string }[];
 };
 type Report = {
   generated_at: number; total_sources: number; events_analysed: number;
   verdict_counts: Record<string, number>; dossiers: Dossier[];
+  feeds?: { enabled: boolean; sources: string[] };
 };
 
 const VERDICT_TONE: Record<string, string> = {
@@ -49,7 +51,14 @@ export default function ThreatIntel() {
           "ملف استخباراتي لكل عنوان مصدر عبر جميع المؤسسات: الحجم، تقنيات MITRE، الأهداف، أول/آخر ظهور، وحكم سمعة قابل للتفسير — مبني على بيانات المنصة الحقيقية.",
           "A cross-tenant dossier for every source address: volume, MITRE techniques, targets, first/last seen, and an explainable reputation verdict — built from the platform's own telemetry.",
         )}
-        actions={<Badge tone="cyan"><Globe size={13} /> {tr("آخر 72 ساعة", "last 72h")}</Badge>}
+        actions={
+          <div className="flex items-center gap-2">
+            {data?.feeds?.enabled
+              ? <Badge tone="violet">{tr("تغذية خارجية: ", "external feeds: ")}{data.feeds.sources.join(", ")}</Badge>
+              : <Badge tone="info">{tr("تغذية خارجية: خاملة", "external feeds: dormant")}</Badge>}
+            <Badge tone="cyan"><Globe size={13} /> {tr("آخر 72 ساعة", "last 72h")}</Badge>
+          </div>
+        }
       />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -131,6 +140,16 @@ export default function ThreatIntel() {
                     <span className="text-slate-400">{tr("المؤشرات: ", "signals: ")}</span>
                     {d.signals.join(" · ")}
                   </p>
+                )}
+                {d.feeds && d.feeds.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1">
+                    <span className="text-[11px] text-slate-400">{tr("تغذية خارجية:", "external feeds:")}</span>
+                    {d.feeds.map((f) => (
+                      <span key={f.source} title={f.detail}>
+                        <Badge tone="violet">{f.source} {f.score}</Badge>
+                      </span>
+                    ))}
+                  </div>
                 )}
               </div>
             ))}
