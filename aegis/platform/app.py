@@ -26,7 +26,7 @@ from aegis.cdn.service import CdnService
 from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.settings import env_bool, env_float, env_int, env_str, parse_edges
 from aegis.db.session import Database
-from aegis.platform import api_core, api_mobile, api_ops, dataplane
+from aegis.platform import api_core, api_mobile, api_ops, api_webauthn, dataplane
 from aegis.platform.agent import SOCAgent
 from aegis.platform.branding import Branding
 from aegis.platform.node import Config, Node
@@ -159,6 +159,7 @@ def create_app(cfg: Config) -> FastAPI:
         return Response(out.body, status_code=out.status, headers=headers)
 
     app.include_router(api_core.router)
+    app.include_router(api_webauthn.router)
     app.include_router(api_mobile.router)
     app.include_router(api_ops.router)
     app.include_router(dataplane.router)

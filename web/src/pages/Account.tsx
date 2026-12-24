@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { BellRing, Download, KeyRound, MonitorSmartphone, QrCode, ShieldCheck, Smartphone, Trash2, UserCircle } from "lucide-react";
+import { BellRing, Download, Fingerprint, KeyRound, MonitorSmartphone, QrCode, ShieldCheck, Smartphone, Trash2, UserCircle } from "lucide-react";
 import QRCode from "qrcode";
 import { canInstall, disableNotify, enableNotify, install, isStandalone, notifyEnabled, notifySupported, onInstallChange } from "../lib/device";
 import { useI18n, useMe, useToast } from "../lib/hooks";
 import { ago, api, del, post } from "../lib/api";
+import { passkeySupported, registerPasskey } from "../lib/webauthn";
 import { Badge, Card, Field, PageHeader } from "../components/ui";
 
 export default function Account() {
@@ -74,10 +75,90 @@ export default function Account() {
             <button className="btn-primary" onClick={changePw}>{tr("تغيير", "Change")}</button>
           </div>
         </Card>
+        <PasskeyCard />
         <PairPhoneCard />
         <DeviceCard />
       </div>
     </div>
+  );
+}
+
+function PasskeyCard() {
+  const { tr } = useI18n();
+  const toast = useToast();
+  const [creds, setCreds] = useState<{ id: number; name: string; created_at: number; last_used: number | null }[]>([]);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const supported = passkeySupported();
+
+  const load = () => api("/api/webauthn/credentials").then((r) => setCreds(r.credentials)).catch(() => {});
+  useEffect(() => { load(); }, []);
+
+  const add = async () => {
+    setBusy(true);
+    try {
+      await registerPasskey(name.trim() || tr("مفتاح مرور", "passkey"));
+      setName("");
+      toast(tr("تم تسجيل مفتاح المرور", "Passkey registered"));
+      load();
+    } catch (e: any) {
+      toast(e?.message || tr("تعذّر التسجيل", "Registration failed"), "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (id: number) => {
+    try { await del(`/api/webauthn/credentials/${id}`); toast(tr("حُذف المفتاح", "Passkey removed"), "info"); load(); }
+    catch (e: any) { toast(e?.message || "error", "err"); }
+  };
+
+  return (
+    <Card
+      title={tr("مفاتيح المرور (Passkeys)", "Passkeys (WebAuthn / FIDO2)")}
+      icon={<Fingerprint size={16} />}
+      className="lg:col-span-2"
+      actions={creds.length ? <Badge tone="ok"><ShieldCheck size={10} />{tr(`${creds.length} مُسجّل`, `${creds.length} registered`)}</Badge> : <Badge tone="warn">{tr("لا يوجد", "none")}</Badge>}
+    >
+      <p className="mb-3 text-[12px] leading-relaxed text-slate-400">
+        {tr("دخول بلا كلمة مرور مقاوم للتصيّد: يوقّع جهازك تحدّيًا من الخادم بمفتاح خاص لا يغادر الجهاز أبدًا. لا سرّ مشترك يُسرق أو يُعاد تشغيله.",
+          "Phishing-resistant passwordless sign-in: your device signs a server challenge with a private key that never leaves it — no shared secret to steal or replay.")}
+      </p>
+      {!supported ? (
+        <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[12px] text-amber-200">
+          {tr("هذا المتصفح لا يدعم WebAuthn.", "This browser does not support WebAuthn.")}
+        </div>
+      ) : (
+        <>
+          <div className="mb-3 flex flex-wrap items-end gap-2">
+            <Field label={tr("اسم المفتاح", "Passkey name")}>
+              <input className="input w-48" value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("مثال: ماك بوك", "e.g. MacBook")} />
+            </Field>
+            <button className="btn-primary" onClick={add} disabled={busy}>
+              <Fingerprint size={15} /> {busy ? "…" : tr("إضافة مفتاح مرور", "Add a passkey")}
+            </button>
+          </div>
+          {creds.length > 0 && (
+            <div className="space-y-2">
+              {creds.map((c) => (
+                <div key={c.id} className="flex items-center gap-3 rounded-lg border border-white/5 bg-white/[0.02] px-3 py-2">
+                  <Fingerprint size={16} className="text-cyan-300" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm text-slate-100">{c.name}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {tr("أُضيف", "added")} {ago(c.created_at)}
+                      {c.last_used ? ` · ${tr("آخر استخدام", "last used")} ${ago(c.last_used)}` : ""}
+                    </div>
+                  </div>
+                  <button className="text-slate-500 hover:text-rose-300" onClick={() => remove(c.id)} title={tr("حذف", "remove")}>
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Card>
   );
 }
 

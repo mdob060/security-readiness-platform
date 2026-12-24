@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { Fingerprint, Lock, ShieldCheck, User } from "lucide-react";
 import { api, post } from "../lib/api";
 import { useI18n } from "../lib/hooks";
+import { loginWithPasskey, passkeySupported } from "../lib/webauthn";
 import { Logo } from "../components/Logo";
 
 export default function Login() {
@@ -17,6 +18,21 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [b, setB] = useState<any>({});
   useEffect(() => { api("/api/branding").then(setB).catch(() => {}); }, []);
+
+  const passkey = async () => {
+    setErr("");
+    setBusy(true);
+    try {
+      await loginWithPasskey(u.trim() || undefined);
+      const next = qs.get("next");
+      nav(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
+    } catch (e: any) {
+      if (e?.name !== "NotAllowedError" && e?.message !== "authentication cancelled")
+        setErr(tr("فشل الدخول بمفتاح المرور", "Passkey sign-in failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,6 +98,17 @@ export default function Login() {
           )}
           {err && <div className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">{err}</div>}
           <button className="btn-primary w-full" disabled={busy}>{busy ? "…" : mfa ? tr("تحقق", "Verify") : tr("دخول", "Sign in")}</button>
+          {!mfa && passkeySupported() && (
+            <>
+              <div className="my-4 flex items-center gap-3 text-[11px] text-slate-500">
+                <span className="h-px flex-1 bg-white/10" />{tr("أو", "or")}<span className="h-px flex-1 bg-white/10" />
+              </div>
+              <button type="button" onClick={passkey} disabled={busy}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-400/5 py-2.5 text-sm font-medium text-cyan-200 transition-colors hover:bg-cyan-400/10">
+                <Fingerprint size={16} /> {tr("الدخول بمفتاح مرور", "Sign in with a passkey")}
+              </button>
+            </>
+          )}
           <p className="mt-6 text-center text-[11px] leading-5 text-slate-500">
             {tr("الجلسة محمية بكوكي HttpOnly وSameSite=Strict، وتُقفل الحسابات بعد 5 محاولات فاشلة. يدعم التحقق الثنائي TOTP.",
               "Session: HttpOnly + SameSite=Strict cookie; accounts lock after 5 failures; TOTP two-factor supported.")}

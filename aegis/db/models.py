@@ -101,6 +101,33 @@ class Session(Base):
     user_agent: Mapped[str] = mapped_column(String(200), default="")
 
 
+class WebAuthnCredential(Base):
+    """A registered FIDO2 / passkey authenticator bound to a user. The private key never
+    leaves the authenticator; we store only the credential id and its public key and verify
+    a fresh signature over a server challenge on every login (phishing-resistant auth)."""
+    __tablename__ = "webauthn_credentials"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    credential_id: Mapped[str] = mapped_column(String(400), unique=True)   # base64url
+    public_key: Mapped[str] = mapped_column(String(600))                   # base64url (COSE)
+    sign_count: Mapped[int] = mapped_column(Integer, default=0)
+    transports: Mapped[str] = mapped_column(String(120), default="")
+    name: Mapped[str] = mapped_column(String(80), default="passkey")
+    created_at: Mapped[float] = mapped_column(Float, default=now)
+    last_used: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class WebAuthnChallenge(Base):
+    """Short-lived server challenge for a registration or authentication ceremony,
+    kept in the shared DB so the begin/complete pair can land on different gateways."""
+    __tablename__ = "webauthn_challenges"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    challenge: Mapped[str] = mapped_column(String(255))   # base64url
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    kind: Mapped[str] = mapped_column(String(12))         # register | login
+    expires_at: Mapped[float] = mapped_column(Float, default=now)
+
+
 class MobileDevice(Base):
     """A paired AEGIS Responder phone: bearer token (hashed) + its P-256 public key.
     Every state-changing request from the phone must also carry an ECDSA signature made
