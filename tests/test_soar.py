@@ -34,7 +34,30 @@ async def test_soar_playbooks_endpoint(tmp_path):
             r = await c.get("/api/soar")
             assert r.status_code == 200, r.text
             ids = {p["id"] for p in r.json()["playbooks"]}
-            assert {"waf_burst", "cross_tenant", "cdn_tamper", "gateway_failover"} <= ids
+            assert {"waf_burst", "cross_tenant", "automation_abuse", "cdn_tamper", "gateway_failover"} <= ids
+        finally:
+            await c.aclose()
+
+
+async def test_automation_abuse_playbook_contains_repeat_blocks(tmp_path):
+    """Repeated bot/policy blocks from one source escalate to a platform-wide block."""
+    async with lab(tmp_path, n=1, background=False) as L:
+        c = await L.login()
+        try:
+            node = L.node(0)
+            for i in range(3):
+                await node.emit("bot", "automated client blocked: tool", severity="medium",
+                                source_ip="198.51.100.9", app="portal", path=f"/scrape{i}", rule="tool")
+            for i in range(3):
+                await node.emit("policy", "policy rule matched", severity="high",
+                                source_ip="198.51.100.9", app="portal", path=f"/admin{i}", rule="deny-admin")
+            await L.gw.state.agent.tick()
+            async with node.db.sessions() as s:
+                rows = (await s.execute(select(IpBlock).where(IpBlock.org_id.is_(None)))).scalars().all()
+            assert any(b.cidr == "198.51.100.9/32" and b.created_by == "agent" for b in rows), \
+                [(b.cidr, b.org_id, b.created_by) for b in rows]
+            inc = (await c.get("/api/incidents")).json()["incidents"]
+            assert any("198.51.100.9" in i["title"] and "utomated" in i["title"] for i in inc)
         finally:
             await c.aclose()
 

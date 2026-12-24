@@ -4,7 +4,7 @@ import { NavLink, useNavigate } from "react-router-dom";
 import {
   Activity, Bot, Boxes, Building2, ClipboardList, FileText, FlaskConical, GraduationCap, Info, KeyRound, LayoutDashboard,
   LogOut, Network, Radar, ScrollText, Server, ShieldAlert, ShieldCheck, Siren, Bug, Users, Globe2, Bell, Languages, Menu,
-  BrainCircuit, Crosshair, Workflow,
+  BrainCircuit, Crosshair, Workflow, Sparkles,
 } from "lucide-react";
 import { api, getScope, post, setScope } from "../lib/api";
 import { can, useI18n, useMe, usePoll } from "../lib/hooks";
@@ -32,6 +32,7 @@ const GROUPS: { ar: string; en: string; items: Item[] }[] = [
     { to: "/scanner", icon: <Bug size={17} />, ar: "فحص الثغرات والإصلاح", en: "Scanner & Auto-fix" },
     { to: "/waf", icon: <ShieldCheck size={17} />, ar: "الجدار الناري WAF", en: "WAF & Policies" },
     { to: "/cdn", icon: <Globe2 size={17} />, ar: "Zero-Trust CDN", en: "Zero-Trust CDN" },
+    { to: "/advanced", icon: <Sparkles size={17} />, ar: "القدرات المتقدمة", en: "Advanced Security", role: "analyst" },
     { to: "/log", icon: <ScrollText size={17} />, ar: "سجل الشفافية", en: "Transparency Log" },
   ] },
   { ar: "المختبر والتقارير", en: "Lab & Reports", items: [

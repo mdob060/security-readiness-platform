@@ -58,6 +58,17 @@ DEFAULT_PLAYBOOKS: list[Playbook] = [
         window_s=900, minutes=120,
     ),
     Playbook(
+        id="automation_abuse",
+        name_en="Contain automated abuse",
+        name_ar="احتواء إساءة الأتمتة",
+        trigger_en="One source IP is blocked repeatedly by bot detection or policy-as-code rules",
+        trigger_ar="عنوان واحد يُحجب مرارًا بكشف البوتات أو قواعد السياسات",
+        action_en="Promote to a platform-wide block and open an incident",
+        action_ar="ترقية إلى حظر على مستوى المنصة وفتح حادثة",
+        severity="high", threshold=6, threshold_en="bot/policy blocks in window",
+        window_s=300, minutes=60,
+    ),
+    Playbook(
         id="cdn_tamper",
         name_en="Isolate tampered CDN edge",
         name_ar="عزل حافة CDN المُلاعَب بها",

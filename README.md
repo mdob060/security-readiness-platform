@@ -40,6 +40,24 @@
 | **Transparency log** | An RFC 9162 Merkle tree shared by all gateways. The leader signs checkpoints every 20 s. Verification detects modified, rewritten or truncated history, and you can request inclusion proofs. |
 | **Experiments** | The **10 experiments** in section 7 of the discussion document run automatically and produce the **section 8 metrics table** (UI page, `make bench`, `results/report-*.md`). |
 | **Console** | React 19 + Tailwind 4 sci-fi console, Arabic RTL / English. It has a 20 s splash, TOTP MFA, live SSE alerts, a printable executive report, and a *defense preparation* page that answers the committee questions. |
+| **Advanced capabilities** | Eight hardening and integration capabilities, surfaced on the **Advanced Security** console page (`/advanced`): response-header / CSP engine, bot & automation detection, policy-as-code (detection-as-code), SIEM export (CEF / JSON-lines), scoped API service accounts, stateless JWT access tokens, an operationalised (persisted) anomaly model, and HMAC-signed backup / restore. Repeated bot or policy blocks from one source escalate through the SOAR `automation_abuse` playbook to a platform-wide block. |
+
+## Advanced security API
+
+These endpoints back the **Advanced Security** console page. All require an authenticated session, API key or JWT; writes are role-checked (`org_admin`/`superadmin`) and scope-checked.
+
+| Capability | Endpoints |
+|---|---|
+| Response headers / CSP | `GET`,`PATCH /api/headers` |
+| SIEM export | `GET`,`PATCH /api/siem` · `GET /api/export/events?format=cef\|jsonl` (scope `export`) |
+| API service accounts | `GET`,`POST`,`DELETE /api/apikeys` (keys carry a role and scopes; only a hash is stored) |
+| MLOps anomaly model | `GET /api/ml/model` · `POST /api/ml/train` (superadmin) · `GET /api/ml/score` |
+| Bot detection | `GET`,`PATCH /api/bots` (modes: off / monitor / block) |
+| JWT access tokens | `POST /api/tokens` (HS256; `alg:none` and algorithm-confusion rejected) |
+| Signed backup / DR | `GET /api/backup/export` · `POST /api/backup/restore` (signature verified before apply) |
+| Policy-as-code | `GET`,`PATCH /api/policy` · `POST /api/policy/test` (dry-run; a ruleset that fails to compile is rejected) |
+
+The interactive OpenAPI/Swagger reference lists every parameter at `http://127.0.0.1:8080/api/docs`.
 
 ## Quick start (Kali Linux + Docker)
 

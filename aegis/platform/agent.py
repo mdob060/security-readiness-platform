@@ -526,6 +526,7 @@ class SOCAgent:
                                            reason="BFT quorum: tampering")
         await self._burst_playbook()
         await self._cross_tenant_playbook()
+        await self._automation_playbook()
         await self._cdn_playbook()
 
     async def _soar_cfg(self) -> dict:
@@ -606,6 +607,44 @@ class SOCAgent:
                 await self.node.emit("agent",
                                      f"platform-wide block {ip} for {pb['minutes']} min - attacked {len(orgs)} tenants",
                                      severity="high", org_id=None, source_ip=ip, attack="T1190")
+
+    async def _automation_playbook(self) -> None:
+        """Contain a source repeatedly blocked by bot detection or policy-as-code."""
+        pb = soar.effective(await self._soar_cfg(), "automation_abuse")
+        if not pb or not pb["enabled"]:
+            return
+        cutoff = time.time() - max(60, pb["window_s"])
+        async with self.db.sessions() as s:
+            rows = (await s.execute(
+                select(Event.source_ip)
+                .where(Event.kind.in_(["bot", "policy"]), Event.ts > cutoff,
+                       Event.severity.notin_(["info", "low"]), Event.source_ip != ""))).all()
+            blocked = {b.cidr for b in (await s.execute(
+                select(IpBlock).where(IpBlock.org_id.is_(None)))).scalars().all()}
+        counts: dict[str, int] = {}
+        for (ip,) in rows:
+            if ip:
+                counts[ip] = counts.get(ip, 0) + 1
+        threshold = max(1, pb["threshold"])
+        for ip, n in counts.items():
+            if n < threshold or not _is_ip(ip):
+                continue
+            cidr = str(ipaddress.ip_network(ip, strict=False))
+            if cidr in blocked:
+                continue
+            iid, new = await self.incident(f"automation:{ip}", "attack",
+                                           f"Automated abuse from {ip}", "high", None,
+                                           f"{ip} blocked {n} times by bot/policy controls - platform-wide containment",
+                                           "T1595")
+            if not new:
+                continue
+            res = await self.execute("block_ip", {"ip": ip, "minutes": pb["minutes"],
+                                                  "reason": f"incident #{iid}: automated abuse"},
+                                     AGENT_CTX, reason=f"SOAR automation_abuse: {n} blocks in window")
+            if res.get("status") == "done":
+                await self.node.emit("agent",
+                                     f"platform-wide block {ip} for {pb['minutes']} min - {n} automation blocks",
+                                     severity="high", org_id=None, source_ip=ip, attack="T1595")
 
     async def _cdn_playbook(self) -> None:
         if not self.cdn.enabled or self.cdn.gw.drill:
