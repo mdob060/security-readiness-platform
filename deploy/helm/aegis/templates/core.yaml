@@ -25,11 +25,12 @@ data:
   AEGIS_LEASE_S: "4.0"
   AEGIS_EDGE_TIMEOUT: "2.0"
   AEGIS_TRUSTED_PROXIES: "{{ .Values.config.trustedProxies }}"
+{{- if .Values.secrets.create }}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  name: aegis-secrets
+  name: {{ .Values.secrets.secretName }}
   namespace: {{ .Values.namespace }}
   labels:
     {{- include "aegis.labels" . | nindent 4 }}
@@ -38,6 +39,7 @@ stringData:
   AEGIS_ADMIN_TOKEN: "{{ .Values.secrets.adminToken }}"
   AEGIS_DB_PASSWORD: "{{ .Values.secrets.dbPassword }}"
   AEGIS_DB_URL: "postgresql+asyncpg://aegis:{{ .Values.secrets.dbPassword }}@aegis-postgres:5432/aegis"
+{{- end }}
 {{- if .Values.postgres.enabled }}
 ---
 apiVersion: v1
@@ -90,7 +92,7 @@ spec:
             - { name: POSTGRES_USER, value: aegis }
             - name: POSTGRES_PASSWORD
               valueFrom:
-                secretKeyRef: { name: aegis-secrets, key: AEGIS_DB_PASSWORD }
+                secretKeyRef: { name: {{ .Values.secrets.secretName }}, key: AEGIS_DB_PASSWORD }
             - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
           securityContext:
             allowPrivilegeEscalation: false

@@ -243,8 +243,14 @@ def config_from_env() -> Config:
     token_file = env_str("AEGIS_ADMIN_TOKEN_FILE", "")
     if not token and token_file and Path(token_file).exists():
         token = Path(token_file).read_text().strip()
+    # File-mounted secrets (CSI driver, Docker/K8s secret files): a *_FILE path
+    # takes precedence so the cleartext URL need not appear in an env var.
+    db_url = env_str("AEGIS_DB_URL", "sqlite+aiosqlite:///data/aegis.db")
+    db_url_file = env_str("AEGIS_DB_URL_FILE", "")
+    if db_url_file and Path(db_url_file).exists():
+        db_url = Path(db_url_file).read_text().strip()
     return Config(
-        db_url=env_str("AEGIS_DB_URL", "sqlite+aiosqlite:///data/aegis.db"),
+        db_url=db_url,
         node_name=env_str("AEGIS_NODE_NAME", "gw-1"),
         node_url=env_str("AEGIS_NODE_URL", "http://127.0.0.1:8000"),
         zone=env_str("AEGIS_ZONE", "zone-a"),

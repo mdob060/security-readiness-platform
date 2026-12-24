@@ -92,7 +92,7 @@ spec:
             - { name: http, containerPort: 8000 }
           envFrom:
             - configMapRef: { name: aegis-config }
-            - secretRef: { name: aegis-secrets }
+            - secretRef: { name: {{ .Values.secrets.secretName }} }
           env:
             - name: POD_NAME
               valueFrom:

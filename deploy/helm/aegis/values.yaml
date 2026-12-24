@@ -21,6 +21,13 @@ config:
 
 # Secrets - OVERRIDE these with --set or an external Secret. Never commit real values.
 secrets:
+  # create=true renders the plaintext Secret below. Set create=false to use an
+  # externally-managed Secret (Sealed-Secrets, External-Secrets Operator, CSI, ...)
+  # and point secretName at it; the chart then references it without ever holding
+  # the cleartext values. The Secret must expose keys AEGIS_ADMIN_TOKEN,
+  # AEGIS_DB_PASSWORD and AEGIS_DB_URL.
+  create: true
+  secretName: aegis-secrets
   adminToken: "REPLACE_WITH_A_LONG_RANDOM_ADMIN_TOKEN"
   dbPassword: "REPLACE_WITH_A_STRONG_DB_PASSWORD"
 
