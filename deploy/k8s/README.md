@@ -59,6 +59,21 @@ Useful toggles: `--set cdn.enabled=false`, `--set lab.enabled=false`,
 `--set ingress.host=aegis.yourco.com`, `--set autoscaling.enabled=false`,
 `--set gateways.replicas=5`.
 
+## Monitoring
+
+Each gateway exposes Prometheus metrics at `/metrics` (CDN gateway counters, per-node
+request/block counters, and platform security KPIs: `aegis_security_posture`,
+`aegis_open_incidents`, `aegis_findings{severity=...}`, `aegis_ip_blocks_active`,
+`aegis_gateway_up`, ...). The endpoint is token-gated when `AEGIS_ADMIN_TOKEN` is set,
+so scrapers send `Authorization: Bearer <token>` (or set `AEGIS_METRICS_OPEN=true`).
+
+- **Kubernetes:** apply `90-servicemonitor.yaml` (or `--set serviceMonitor.enabled=true`)
+  if the Prometheus Operator CRDs are installed; it scrapes the gateway Service with the
+  token from `aegis-secrets`.
+- **docker-compose:** `monitoring/` ships a ready Prometheus + Grafana stack with two
+  dashboards — *AEGIS Gateway* (latency/failover/breakers) and *AEGIS Security Posture*
+  (posture score, incidents, findings by severity, WAF blocks, gateway health).
+
 ## Notes
 
 - **CDN tier keys.** For real cross-pod Ed25519 verification, mount a shared

@@ -1,0 +1,26 @@
+# Prometheus Operator ServiceMonitor for the gateway cluster.
+# Requires the Prometheus Operator CRDs (monitoring.coreos.com) to be installed.
+# The gateway /metrics endpoint is token-gated, so the scrape presents the admin
+# token from the aegis-secrets Secret as a Bearer credential.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: aegis-gateway
+  namespace: aegis
+  labels:
+    app.kubernetes.io/part-of: aegis-sentinel
+    release: prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scheme: http
+      bearerTokenSecret:
+        name: aegis-secrets
+        key: AEGIS_ADMIN_TOKEN
+  namespaceSelector:
+    matchNames: ["aegis"]

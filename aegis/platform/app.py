@@ -10,6 +10,7 @@ Each container of the gateway cluster runs this app. Endpoints:
 """
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import time
@@ -27,6 +28,7 @@ from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.settings import env_bool, env_float, env_int, env_str, parse_edges
 from aegis.db.session import Database
 from aegis.platform import api_core, api_mobile, api_ops, api_webauthn, dataplane
+from aegis.platform.api_metrics import platform_metrics_lines
 from aegis.platform.agent import SOCAgent
 from aegis.platform.branding import Branding
 from aegis.platform.node import Config, Node
@@ -118,7 +120,14 @@ def create_app(cfg: Config) -> FastAPI:
         return {"status": "ok", "node": node.name, "leader": node.is_leader, "version": __version__}
 
     @app.get("/metrics", include_in_schema=False)
-    async def metrics():
+    async def metrics(request: Request):
+        # Optional token gate: if an admin token is configured, require it (unless
+        # AEGIS_METRICS_OPEN=true) so platform telemetry is not world-readable.
+        if node.cfg.admin_token and not env_bool("AEGIS_METRICS_OPEN", False):
+            auth = request.headers.get("authorization", "")
+            expected = f"Bearer {node.cfg.admin_token}"
+            if not (len(auth) == len(expected) and hmac.compare_digest(auth, expected)):
+                return Response("unauthorized\n", status_code=401, media_type="text/plain")
         body = generate_latest(cdn.gw.metrics.registry) if cdn.enabled else b""
         extra = (f"# HELP aegis_node_requests_total Requests through this gateway\n"
                  f"# TYPE aegis_node_requests_total counter\n"
@@ -126,7 +135,8 @@ def create_app(cfg: Config) -> FastAPI:
                  f"# TYPE aegis_node_blocked_total counter\n"
                  f"aegis_node_blocked_total{{node=\"{node.name}\"}} {node.totals['blocked']}\n"
                  f"# TYPE aegis_node_leader gauge\naegis_node_leader{{node=\"{node.name}\"}} {int(node.is_leader)}\n")
-        return Response(body + extra.encode(), media_type=CONTENT_TYPE_LATEST)
+        platform_lines = await platform_metrics_lines(node, platform)
+        return Response(body + extra.encode() + platform_lines.encode(), media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/api/branding", include_in_schema=False)
     async def get_branding():

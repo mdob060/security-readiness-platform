@@ -52,3 +52,8 @@ autoscaling:
   minReplicas: 3
   maxReplicas: 6
   targetCPUUtilizationPercentage: 70
+
+# Prometheus Operator ServiceMonitor (needs the monitoring.coreos.com CRDs).
+serviceMonitor:
+  enabled: false
+  interval: 15s

@@ -1,0 +1,87 @@
+{
+  "uid": "aegis-security",
+  "title": "AEGIS Security Posture",
+  "tags": ["aegis", "security"],
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1, "type": "gauge", "title": "Security posture score",
+      "gridPos": { "h": 8, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "max(aegis_security_posture)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "min": 0, "max": 100, "unit": "none",
+        "thresholds": { "mode": "absolute", "steps": [
+          { "color": "red", "value": null }, { "color": "orange", "value": 50 },
+          { "color": "yellow", "value": 70 }, { "color": "green", "value": 85 } ] } }, "overrides": [] }
+    },
+    {
+      "id": 2, "type": "stat", "title": "Open incidents",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "max(aegis_open_incidents)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "none", "thresholds": { "mode": "absolute",
+        "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 5 }] } }, "overrides": [] }
+    },
+    {
+      "id": 3, "type": "stat", "title": "Active WAF blocks",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "max(aegis_ip_blocks_active)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] }
+    },
+    {
+      "id": 4, "type": "stat", "title": "Healthy gateways",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "max(aegis_gateways_healthy)", "refId": "A", "legendFormat": "healthy" },
+        { "expr": "max(aegis_gateways_total)", "refId": "B", "legendFormat": "total" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] }
+    },
+    {
+      "id": 5, "type": "stat", "title": "Open findings",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "max(aegis_open_findings)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] }
+    },
+    {
+      "id": 6, "type": "stat", "title": "Virtual patches (shielded)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "max(aegis_shielded_findings)", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] }
+    },
+    {
+      "id": 7, "type": "bargauge", "title": "Open findings by severity",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "max by (severity) (aegis_findings)", "refId": "A", "legendFormat": "{{severity}}" }],
+      "options": { "orientation": "horizontal", "displayMode": "gradient" },
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] }
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Requests vs blocked (24h rolling)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "max(aegis_requests_24h)", "refId": "A", "legendFormat": "requests" },
+        { "expr": "max(aegis_blocked_24h)", "refId": "B", "legendFormat": "blocked" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "none" }, "overrides": [] }
+    },
+    {
+      "id": 9, "type": "timeseries", "title": "Gateway health (1 = healthy)",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "aegis_gateway_up", "refId": "A", "legendFormat": "{{gateway}} ({{role}})" }],
+      "fieldConfig": { "defaults": { "unit": "none", "min": 0, "max": 1 }, "overrides": [] }
+    }
+  ]
+}
