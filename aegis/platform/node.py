@@ -33,8 +33,9 @@ from aegis import __version__
 from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.eventbus import EventBus
 from aegis.core.ratelimit import DdosGuard
+from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
 from aegis.core.threatfeeds import ThreatIntelAggregator
-from aegis.db.models import Event, GatewayNode, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
+from aegis.db.models import Event, GatewayNode, Incident, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
 from aegis.db.session import Database
 from aegis.platform.translog import SharedLog
 from aegis.platform.waf import BlockRule, PatchRule, WafEngine
@@ -122,6 +123,9 @@ class Node:
         self.waf = WafEngine()
         self.ddos = DdosGuard()
         self.threatfeeds = ThreatIntelAggregator.from_env()
+        self.honeypot = Honeypot()
+        self.honeypot_enabled = True
+        self.honeypot_block_minutes = 60
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)
@@ -190,11 +194,16 @@ class Node:
             patches = (await s.execute(select(VirtualPatch).where(VirtualPatch.enabled.is_(True)))).scalars().all()
             blocks = (await s.execute(select(IpBlock))).scalars().all()
             ddos_cfg = await s.get(Setting, "ddos")
+            hp_cfg = await s.get(Setting, "honeypot")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
         self.ddos.configure(threshold=cfg.get("threshold"), window=cfg.get("window_s"),
                             cooldown=cfg.get("cooldown_s"))
+        hcfg = (hp_cfg.value if hp_cfg else None) or {}
+        self.honeypot_enabled = bool(hcfg.get("enabled", True))
+        self.honeypot_block_minutes = max(1, int(hcfg.get("block_minutes", 60)))
+        self.honeypot.configure(enabled=self.honeypot_enabled, extra=hcfg.get("extra_decoys") or ())
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}
@@ -235,6 +244,48 @@ class Node:
         await self.refresh_cache(force=True)
         await self.emit("block", f"DDoS flood auto-blocked {ip} for {self.ddos_block_minutes}m",
                         severity="high", org_id=org_id, source_ip=ip)
+        return bid
+
+    async def honeypot_trip(self, ip: str, org_id: int | None, decoy: str, app: str = "") -> int | None:
+        """A source touched a decoy path: block it cluster-wide, record a critical
+        threat, and open (or update) a deception incident. Returns the block id."""
+        try:
+            net = ipaddress.ip_network(ip, strict=False)
+        except ValueError:
+            net = None
+        now = time.time()
+        bid = None
+        key = f"honeypot:{ip}"
+        async with self.db.write_lock:
+            async with self.db.sessions() as s, s.begin():
+                if net is not None:
+                    existing = (await s.execute(
+                        select(IpBlock).where(IpBlock.cidr == str(net), IpBlock.created_by == "honeypot")
+                        .where((IpBlock.expires_at.is_(None)) | (IpBlock.expires_at > now)))).scalars().first()
+                    if existing is not None:
+                        bid = existing.id
+                    else:
+                        b = IpBlock(org_id=org_id, cidr=str(net),
+                                    reason=f"auto: honeypot decoy touched ({decoy})",
+                                    expires_at=now + self.honeypot_block_minutes * 60, created_by="honeypot")
+                        s.add(b)
+                        await s.flush()
+                        bid = b.id
+                inc = (await s.execute(select(Incident).where(Incident.key == key)
+                                       .where(Incident.status != "resolved"))).scalars().first()
+                if inc is None:
+                    s.add(Incident(org_id=org_id, key=key, kind="deception",
+                                   title=f"Honeypot triggered by {ip}", severity="critical",
+                                   status="open", attack="recon", opened_at=now, updated_at=now,
+                                   timeline=[{"ts": now, "event": f"decoy {decoy} touched", "ip": ip}]))
+                else:
+                    inc.updated_at = now
+                    inc.timeline = (inc.timeline or []) + [{"ts": now, "event": f"decoy {decoy} touched", "ip": ip}]
+        await self.refresh_cache(force=True)
+        await self.emit("honeypot", f"Honeypot decoy {decoy} touched by {ip} - source blocked for "
+                        f"{self.honeypot_block_minutes}m", severity="critical", org_id=org_id,
+                        source_ip=ip, app=app, path=decoy, rule="honeypot", attack=HONEYPOT_MITRE,
+                        data={"decoy": decoy, "action": "ipblock"}, audit=True)
         return bid
 
     def count(self, org_id: int | None, blocked: bool, ms: float) -> None:

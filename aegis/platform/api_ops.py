@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from aegis.core.compliance import build_compliance
+from aegis.core.honeypot import DEFAULT_DECOYS
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core.reputation import build_reputation
@@ -297,6 +298,59 @@ async def ddos_update(body: DdosPatch, request: Request, p: Principal = Depends(
     await node.refresh_cache(force=True)
     await node.audit(p.username, "ddos_config", **changes)
     return {"ok": True, "config": {**DDOS_DEFAULTS, **cur}}
+
+
+HONEYPOT_DEFAULTS = {"enabled": True, "block_minutes": 60, "extra_decoys": []}
+
+
+@router.get("/honeypot")
+async def honeypot_state(request: Request, p: Principal = Depends(principal)):
+    """Deception/honeypot configuration, decoy catalogue and recent trips."""
+    p.need("analyst")
+    node = request.app.state.node
+    now = time.time()
+    async with node.db.sessions() as s:
+        row = await s.get(Setting, "honeypot")
+        qb = _scoped(select(IpBlock).where(IpBlock.created_by == "honeypot"), IpBlock.org_id, p)
+        blocks = (await s.execute(qb.order_by(IpBlock.id.desc()).limit(25))).scalars().all()
+        qe = _scoped(select(Event).where(Event.kind == "honeypot"), Event.org_id, p)
+        hits = (await s.execute(qe.order_by(Event.id.desc()).limit(25))).scalars().all()
+    cfg = {**HONEYPOT_DEFAULTS, **((row.value if row else None) or {})}
+    decoys = list(DEFAULT_DECOYS) + list(cfg.get("extra_decoys") or [])
+    recent = [{"id": b.id, "cidr": b.cidr, "reason": b.reason, "created_at": b.created_at,
+               "expires_in": max(0, int((b.expires_at or now) - now))} for b in blocks]
+    events = [{"ts": e.ts, "source_ip": e.source_ip, "path": e.path, "app": e.app,
+               "message": e.message} for e in hits]
+    return {"config": cfg, "decoys": decoys, "decoy_count": len(decoys),
+            "recent_blocks": recent, "recent_hits": events}
+
+
+class HoneypotPatch(BaseModel):
+    enabled: bool | None = None
+    block_minutes: int | None = Field(None, ge=1, le=1440)
+    extra_decoys: list[str] | None = None
+
+
+@router.patch("/honeypot")
+async def honeypot_update(body: HoneypotPatch, request: Request, p: Principal = Depends(principal)):
+    """Tune the honeypot (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    if "extra_decoys" in changes:
+        changes["extra_decoys"] = [d.strip() for d in changes["extra_decoys"] if d.strip()][:100]
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "honeypot")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="honeypot", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "honeypot_config", **changes)
+    return {"ok": True, "config": {**HONEYPOT_DEFAULTS, **cur}}
 
 
 @router.get("/events/stream")

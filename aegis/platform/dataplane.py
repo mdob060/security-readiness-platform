@@ -41,6 +41,16 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
         return Response("unknown application", status_code=404)
     ip = client_ip(request)
     is_scan = request.headers.get("x-aegis-scanner") == node.scanner_token
+    # Honeypot / deception: a request for a decoy path is hostile by construction;
+    # block the source cluster-wide, open an incident, and return a plain 404 so the
+    # attacker cannot tell the trap from a missing page. Scanner traffic is exempt.
+    if node.honeypot_enabled and not is_scan:
+        decoy = node.honeypot.match("/" + path)
+        if decoy is not None:
+            await node.honeypot_trip(ip, o.id, decoy, app=a.slug)
+            node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+            return Response("Not Found", status_code=404,
+                            headers={"x-aegis-waf": "blocked", "cache-control": "no-store"})
     # Inline DDoS guard: a source flooding the gateway is auto-blocked cluster-wide.
     if node.ddos_enabled and not is_scan and node.ddos.check(ip):
         await node.ddos_block(ip, o.id, rate=node.ddos.threshold)
