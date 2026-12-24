@@ -7,6 +7,7 @@ from urllib.parse import parse_qsl
 import httpx
 from fastapi import APIRouter, Request, Response
 
+from aegis.core.policy import RequestCtx
 from aegis.platform.deps import client_ip
 from aegis.platform.waf import RequestView, harden_cookie, harden_response_headers
 
@@ -72,6 +73,21 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
             if node.bot_policy.mode == "monitor":
                 await node.emit("bot", f"Automation detected: {bv.category}", severity="low",
                                 source_ip=ip, app=a.slug, path="/" + path, rule=bv.category)
+    # Policy-as-Code: operator-defined detection rules. A 'block' decision refuses
+    # the request; a 'monitor' decision only records it. Scanner traffic is exempt.
+    if node.policy.enabled and not is_scan:
+        decision = node.policy.evaluate(RequestCtx(
+            method=request.method, path="/" + path, query=request.url.query,
+            headers=request.headers, ip=ip))
+        if decision["action"] != "allow":
+            sev = decision.get("severity", "medium")
+            await node.emit("policy", f"Policy rule '{decision['rule']}' matched ({decision['action']})",
+                            severity=sev if decision["action"] == "block" else "low",
+                            source_ip=ip, app=a.slug, path="/" + path, rule=decision["rule"])
+            if decision["action"] == "block":
+                node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+                ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
+                return blocked_page("Blocked by security policy.", ref, 403)
     body = await request.body()
     if len(body) > MAX_BODY:
         return blocked_page("request body too large", "size", 413)

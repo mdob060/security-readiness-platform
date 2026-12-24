@@ -18,6 +18,7 @@ from aegis.core.alerting import Alert
 from aegis.core.compliance import build_compliance
 from aegis.core.honeypot import DEFAULT_DECOYS
 from aegis.core import apikeys, backup, jwt, siem
+from aegis.core.policy import PolicyEngine, RequestCtx
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core import mlops
@@ -800,6 +801,65 @@ async def backup_restore(request: Request, p: Principal = Depends(principal)):
     await node.refresh_cache(force=True)
     await node.audit(p.username, "backup_restore", applied=applied, created_at=payload["created_at"])
     return {"ok": True, "restored": applied, "backup_created_at": payload["created_at"]}
+
+
+@router.get("/policy")
+async def policy_state(request: Request, p: Principal = Depends(principal)):
+    """The active Policy-as-Code ruleset and any compile errors."""
+    p.need("analyst")
+    return {"policy": request.app.state.node.policy.summary()}
+
+
+class PolicyPatch(BaseModel):
+    enabled: bool | None = None
+    rules: list[dict] | None = None
+
+
+@router.patch("/policy")
+async def policy_update(body: PolicyPatch, request: Request, p: Principal = Depends(principal)):
+    """Replace the detection ruleset (platform-wide; superadmin only).
+
+    The submitted rules are compiled before saving; any rule that fails to compile
+    is rejected so a broken ruleset cannot be stored."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    # validate the merged config up front; refuse to persist a ruleset with errors
+    async with node.db.sessions() as s:
+        row = await s.get(Setting, "policy")
+    merged = dict((row.value if row else None) or {})
+    merged.update(changes)
+    trial = PolicyEngine.from_config(merged)
+    if trial.errors:
+        raise HTTPException(422, {"message": "policy has compile errors", "errors": trial.errors})
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "policy")
+            if row:
+                row.value = merged
+            else:
+                s.add(Setting(key="policy", value=merged))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "policy_config", rules=len(merged.get("rules", [])))
+    return {"ok": True, "policy": node.policy.summary()}
+
+
+class PolicyTestReq(BaseModel):
+    method: str = "GET"
+    path: str = "/"
+    query: str = ""
+    headers: dict = Field(default_factory=dict)
+    ip: str = ""
+
+
+@router.post("/policy/test")
+async def policy_test(body: PolicyTestReq, request: Request, p: Principal = Depends(principal)):
+    """Dry-run the active ruleset against a sample request (no traffic affected)."""
+    p.need("analyst")
+    node = request.app.state.node
+    decision = node.policy.evaluate(RequestCtx(method=body.method, path=body.path,
+                                               query=body.query, headers=body.headers, ip=body.ip))
+    return {"decision": decision}
 
 
 @router.get("/events/stream")
