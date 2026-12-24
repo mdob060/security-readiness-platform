@@ -33,6 +33,7 @@ from aegis import __version__
 from aegis.core.crypto import SigningKey, TrustStore
 from aegis.core.eventbus import EventBus
 from aegis.core.ratelimit import DdosGuard
+from aegis.core.alerting import Alert, Notifier
 from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
 from aegis.core.threatfeeds import ThreatIntelAggregator
 from aegis.db.models import Event, GatewayNode, Incident, IpBlock, Lease, Organization, ProtectedApp, Setting, Traffic, VirtualPatch
@@ -126,6 +127,8 @@ class Node:
         self.honeypot = Honeypot()
         self.honeypot_enabled = True
         self.honeypot_block_minutes = 60
+        self.notifier = Notifier()
+        self._alert_tasks: set = set()
         self.ddos_enabled = True
         self.ddos_block_minutes = 15
         self.client = httpx.AsyncClient(transport=cfg.transport, timeout=10, follow_redirects=False)
@@ -179,6 +182,16 @@ class Node:
                               "rule": ev.rule, "attack": attack, "message": ev.message})
         except Exception:  # pragma: no cover - fan-out is best-effort
             pass
+        # outbound alerting (webhook / e-mail) for high-severity events; fire-and-forget
+        try:
+            if self.notifier.should_fire(severity):
+                alert = Alert(kind=kind, severity=severity, title=message[:200], message=message,
+                              source_ip=ev.source_ip, org_id=org_id, gateway=self.name, ts=ev.ts)
+                task = asyncio.ensure_future(self.notifier.dispatch(alert))
+                self._alert_tasks.add(task)
+                task.add_done_callback(self._alert_tasks.discard)
+        except Exception:  # pragma: no cover - alerting must never break the request path
+            pass
 
     async def audit(self, actor: str, action: str, **data) -> None:
         await self.log.append({"type": "audit", "actor": actor, "action": action, "gateway": self.name,
@@ -195,6 +208,7 @@ class Node:
             blocks = (await s.execute(select(IpBlock))).scalars().all()
             ddos_cfg = await s.get(Setting, "ddos")
             hp_cfg = await s.get(Setting, "honeypot")
+            alert_cfg = await s.get(Setting, "alerting")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
@@ -204,6 +218,8 @@ class Node:
         self.honeypot_enabled = bool(hcfg.get("enabled", True))
         self.honeypot_block_minutes = max(1, int(hcfg.get("block_minutes", 60)))
         self.honeypot.configure(enabled=self.honeypot_enabled, extra=hcfg.get("extra_decoys") or ())
+        self.notifier = Notifier.from_config(alert_cfg.value if alert_cfg else None,
+                                             client=getattr(self.notifier, "client", None))
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}

@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import ipaddress
 import json
+import os
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -13,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from aegis.core.alerting import Alert
 from aegis.core.compliance import build_compliance
 from aegis.core.honeypot import DEFAULT_DECOYS
 from aegis.core.config_vaccine import PRESETS
@@ -351,6 +353,81 @@ async def honeypot_update(body: HoneypotPatch, request: Request, p: Principal = 
     await node.refresh_cache(force=True)
     await node.audit(p.username, "honeypot_config", **changes)
     return {"ok": True, "config": {**HONEYPOT_DEFAULTS, **cur}}
+
+
+def _alerting_view(node) -> dict:
+    n = node.notifier
+    return {"enabled": n.enabled, "min_severity": n.min_severity,
+            "webhook_url": n.webhook_url, "webhook_format": n.webhook_format,
+            "email": {k: v for k, v in n.email.items() if k != "password"},
+            "sinks": n.sinks(), "smtp_password_set": bool(os.getenv("AEGIS_SMTP_PASSWORD"))}
+
+
+@router.get("/alerting")
+async def alerting_state(request: Request, p: Principal = Depends(principal)):
+    """Outbound alerting configuration and active sinks (secrets never returned)."""
+    p.need("analyst")
+    return {"config": _alerting_view(request.app.state.node)}
+
+
+class EmailCfg(BaseModel):
+    host: str | None = None
+    port: int | None = Field(None, ge=1, le=65535)
+    tls: bool | None = None
+    username: str | None = None
+    from_: str | None = Field(None, alias="from")
+    to: list[str] | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class AlertingPatch(BaseModel):
+    enabled: bool | None = None
+    min_severity: str | None = Field(None, pattern="^(low|medium|high|critical)$")
+    webhook_url: str | None = None
+    webhook_format: str | None = Field(None, pattern="^(generic|slack)$")
+    email: EmailCfg | None = None
+
+
+@router.patch("/alerting")
+async def alerting_update(body: AlertingPatch, request: Request, p: Principal = Depends(principal)):
+    """Configure alerting (platform-wide; superadmin). The SMTP password is NOT
+    accepted here - it is read from the AEGIS_SMTP_PASSWORD environment secret."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    if "email" in changes:
+        em = {k: v for k, v in changes["email"].items() if v is not None}
+        em.pop("password", None)  # never persist a secret
+        changes["email"] = em
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "alerting")
+            cur = dict((row.value if row else None) or {})
+            if "email" in changes:
+                cur["email"] = {**(cur.get("email") or {}), **changes.pop("email")}
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="alerting", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "alerting_config", keys=sorted(changes))
+    return {"ok": True, "config": _alerting_view(node)}
+
+
+@router.post("/alerting/test")
+async def alerting_test(request: Request, p: Principal = Depends(principal)):
+    """Send a test alert through every configured sink and report each outcome."""
+    p.need("superadmin")
+    node = request.app.state.node
+    if not node.notifier.sinks():
+        return {"ok": False, "detail": "no sinks configured", "sinks": []}
+    alert = Alert(kind="test", severity="critical", title="AEGIS test alert",
+                  message=f"Test alert requested by {p.username}", gateway=node.name)
+    results = await node.notifier.dispatch(alert)
+    await node.audit(p.username, "alerting_test", results=results)
+    return {"ok": all(v == "ok" for v in results.values()), "results": results}
 
 
 @router.get("/events/stream")
