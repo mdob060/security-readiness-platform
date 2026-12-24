@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from aegis.core.config_vaccine import PRESETS
+from aegis.core.ml_threat import analyze_threats
 from aegis.db.models import (
     AgentAction,
     Asset,
@@ -84,6 +85,21 @@ async def events(request: Request, kind: str = "", severity: str = "", limit: in
             query = query.where(Event.message.like(like) | Event.source_ip.like(like) | Event.path.like(like))
         rows = (await s.execute(query.order_by(Event.id.desc()).limit(max(1, min(limit, 500))))).scalars().all()
     return {"events": [ev_dict(e) for e in rows]}
+
+
+@router.get("/intel/ml")
+async def ml_threat_intel(request: Request, window_h: int = 24, limit: int = 2000,
+                          p: Principal = Depends(principal)):
+    """AI threat analytics: unsupervised anomaly profiling of attacker source IPs."""
+    p.need("analyst")
+    node = request.app.state.node
+    since = time.time() - max(1, min(window_h, 168)) * 3600
+    async with node.db.sessions() as s:
+        query = _scoped(select(Event), Event.org_id, p).where(
+            Event.ts >= since, Event.source_ip != "")
+        rows = (await s.execute(query.order_by(Event.id.desc())
+                                .limit(max(100, min(limit, 5000))))).scalars().all()
+    return analyze_threats([ev_dict(e) for e in rows])
 
 
 @router.get("/events/stream")
