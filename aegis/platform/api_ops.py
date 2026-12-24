@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from aegis.core.alerting import Alert
 from aegis.core.compliance import build_compliance
 from aegis.core.honeypot import DEFAULT_DECOYS
-from aegis.core import apikeys, jwt, siem
+from aegis.core import apikeys, backup, jwt, siem
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core import mlops
@@ -732,6 +732,74 @@ async def issue_token(body: TokenReq, request: Request, p: Principal = Depends(p
     token = jwt.encode(claims, node.jwt_secret, expires_in=ttl)
     await node.audit(p.username, "token_issue", ttl=ttl, role=p.role)
     return {"access_token": token, "token_type": "Bearer", "expires_in": ttl, "role": p.role}
+
+
+def _row(obj, cols) -> dict:
+    return {c: getattr(obj, c) for c in cols}
+
+
+@router.get("/backup/export")
+async def backup_export(request: Request, p: Principal = Depends(principal)):
+    """Export a signed configuration backup (settings, apps, IP blocks) for DR."""
+    p.need("superadmin")
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        settings = (await s.execute(select(Setting))).scalars().all()
+        apps = (await s.execute(select(ProtectedApp))).scalars().all()
+        blocks = (await s.execute(select(IpBlock))).scalars().all()
+    tables = {
+        "settings": [{"key": r.key, "value": r.value} for r in settings],
+        "protected_apps": [_row(a, ("org_id", "slug", "name", "upstream", "waf_mode",
+                                    "harden_headers", "rate_limit", "enabled")) for a in apps],
+        "ip_blocks": [_row(b, ("org_id", "cidr", "reason", "expires_at", "created_by")) for b in blocks],
+    }
+    env = backup.seal(tables, node.backup_secret)
+    await node.audit(p.username, "backup_export", counts=env["data"]["counts"])
+    return Response(json.dumps(env, default=str), media_type="application/json",
+                    headers={"content-disposition": 'attachment; filename="aegis-backup.json"'})
+
+
+@router.post("/backup/restore")
+async def backup_restore(request: Request, p: Principal = Depends(principal)):
+    """Verify a signed backup and restore its configuration (superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    try:
+        envelope = json.loads(await request.body() or b"{}")
+        payload = backup.verify(envelope, node.backup_secret)
+    except (ValueError, backup.BackupError) as e:
+        raise HTTPException(422, f"invalid backup: {e}")
+    t = payload["tables"]
+    applied = {"settings": 0, "protected_apps": 0, "ip_blocks": 0}
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            for row in t.get("settings", []):
+                existing = await s.get(Setting, row["key"])
+                if existing:
+                    existing.value = row["value"]
+                else:
+                    s.add(Setting(key=row["key"], value=row["value"]))
+                applied["settings"] += 1
+            for a in t.get("protected_apps", []):
+                cur = await s.scalar(select(ProtectedApp).where(
+                    ProtectedApp.org_id == a["org_id"], ProtectedApp.slug == a["slug"]))
+                if cur:
+                    for k in ("name", "upstream", "waf_mode", "harden_headers", "rate_limit", "enabled"):
+                        setattr(cur, k, a[k])
+                else:
+                    s.add(ProtectedApp(**a))
+                applied["protected_apps"] += 1
+            for b in t.get("ip_blocks", []):
+                cur = await s.scalar(select(IpBlock).where(
+                    IpBlock.org_id == b["org_id"], IpBlock.cidr == b["cidr"]))
+                if cur:
+                    cur.reason, cur.expires_at, cur.created_by = b["reason"], b["expires_at"], b["created_by"]
+                else:
+                    s.add(IpBlock(**b))
+                applied["ip_blocks"] += 1
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "backup_restore", applied=applied, created_at=payload["created_at"])
+    return {"ok": True, "restored": applied, "backup_created_at": payload["created_at"]}
 
 
 @router.get("/events/stream")

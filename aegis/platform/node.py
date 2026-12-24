@@ -151,6 +151,9 @@ class Node:
         # used (tokens then verify only on the node that issued them).
         self.jwt_secret = os.getenv("AEGIS_JWT_SECRET") or secrets.token_urlsafe(32)
         self.jwt_ttl = int(os.getenv("AEGIS_JWT_TTL", "3600"))
+        # HMAC secret that seals configuration backups (DR). Shared via env across
+        # the cluster; falls back to the JWT secret.
+        self.backup_secret = os.getenv("AEGIS_BACKUP_SECRET") or self.jwt_secret
         self.tasks: list[asyncio.Task] = []
         self.leader_jobs: list[tuple[float, Callable[[], Awaitable[None]]]] = []
         self._last_job: dict[int, float] = {}
