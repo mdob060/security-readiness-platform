@@ -13,3 +13,11 @@ dist/
 web/node_modules/
 web/test-results/
 web/playwright-report/
+
+# Android release signing — never commit keystores or passwords
+*.jks
+*.keystore
+keystore.properties
+mobile/android/keystore.properties
+**/.aegis/
+*.pass

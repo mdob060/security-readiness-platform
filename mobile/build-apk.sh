@@ -66,8 +66,17 @@ if [[ $MODE == release ]]; then
       -storepass "$(cat "$PASSF")" -keypass "$(cat "$PASSF")" -dname "CN=AEGIS Responder, O=AEGIS, C=SA"
   fi
   export AEGIS_KEYSTORE="$KS" AEGIS_KEYSTORE_PASS="$(cat "$PASSF")"
-  ./gradlew --no-daemon assembleRelease
+  ./gradlew --no-daemon assembleRelease bundleRelease
   SRC=app/build/outputs/apk/release/app-release.apk
+  # Verify the APK signature with apksigner (part of build-tools).
+  APKSIGNER=$(find "$SDK/build-tools" -name apksigner 2>/dev/null | sort -V | tail -1)
+  if [[ -n "$APKSIGNER" ]]; then
+    say "Verifying APK signature"
+    "$APKSIGNER" verify --verbose --print-certs "android/$SRC" | grep -iE "Verified|Signer #1 certificate (DN|SHA-256)" || true
+  fi
+  # Copy the Play Store bundle alongside the APK.
+  AAB=app/build/outputs/bundle/release/app-release.aab
+  [[ -f "android/$AAB" ]] && { mkdir -p ../dist; cp "android/$AAB" "../dist/AEGIS-Responder-$VER-release.aab"; }
 else
   ./gradlew --no-daemon assembleDebug
   SRC=app/build/outputs/apk/debug/app-debug.apk

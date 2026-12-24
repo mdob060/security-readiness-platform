@@ -22,20 +22,35 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    // Release signing: build-apk.sh --release creates the keystore and exports these variables.
+    // Release signing. Two ways to supply the key, checked in this order:
+    //   1. Environment variables (used by build-apk.sh --release and most CI):
+    //      AEGIS_KEYSTORE, AEGIS_KEYSTORE_PASS, optional AEGIS_KEY_ALIAS / AEGIS_KEY_PASS
+    //   2. A keystore.properties file at the android/ root (idiomatic local/Gradle path),
+    //      with keys: storeFile, storePassword, keyAlias, keyPassword
+    // Neither is committed; a debug build needs no signing config at all.
+    def ksPropsFile = rootProject.file("keystore.properties")
     signingConfigs {
         release {
             if (System.getenv("AEGIS_KEYSTORE")) {
                 storeFile file(System.getenv("AEGIS_KEYSTORE"))
                 storePassword System.getenv("AEGIS_KEYSTORE_PASS")
-                keyAlias "aegis"
-                keyPassword System.getenv("AEGIS_KEYSTORE_PASS")
+                keyAlias System.getenv("AEGIS_KEY_ALIAS") ?: "aegis"
+                keyPassword System.getenv("AEGIS_KEY_PASS") ?: System.getenv("AEGIS_KEYSTORE_PASS")
+            } else if (ksPropsFile.exists()) {
+                def ksProps = new Properties()
+                ksPropsFile.withInputStream { ksProps.load(it) }
+                storeFile file(ksProps.getProperty("storeFile"))
+                storePassword ksProps.getProperty("storePassword")
+                keyAlias ksProps.getProperty("keyAlias")
+                keyPassword ksProps.getProperty("keyPassword")
             }
         }
     }
     buildTypes {
         release {
-            if (System.getenv("AEGIS_KEYSTORE")) signingConfig signingConfigs.release
+            if (System.getenv("AEGIS_KEYSTORE") || ksPropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
