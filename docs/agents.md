@@ -45,6 +45,26 @@ Optional: `pip install langgraph` to run the orchestration as a LangGraph graph;
 without it, an identical sequential runner is used. Optional: set
 `ANTHROPIC_API_KEY` and `AEGIS_AGENT_MODEL` to enable the advisory LLM reasoner.
 
+### Run or embed a single agent
+
+Each agent is a plain function, so you can run one on its own or wire it into the
+platform. All stay read/propose-only:
+
+```python
+from aegis.agents import blue, improver, red, reporter
+from aegis.agents.guardrails import AuditLog
+
+audit = AuditLog()
+events = [...]  # recent security-event dicts (source_ip, severity, attack, path, ts)
+
+plan_findings, plan_actions = red.plan("aegis", audit=audit)               # attack-sim plan (no exec)
+det_findings, det_actions = blue.detect_and_respond("aegis", events, audit=audit)  # detect + propose
+report = reporter.build_report(
+    "aegis", events, plan_findings + det_findings, plan_actions + det_actions, audit=audit
+)
+ideas = improver.propose_improvements("aegis", plan_findings + det_findings, audit=audit)
+```
+
 ## Test
 
 ```bash
