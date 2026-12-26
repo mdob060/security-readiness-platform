@@ -23,6 +23,7 @@ from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core import mlops
 from aegis.core import mlwaf
+from aegis.core import aishield as aishield_mod
 from aegis.core.reputation import build_reputation
 from aegis.core import soar
 from aegis.db.models import (
@@ -927,6 +928,55 @@ async def mlwaf_test(body: MlwafTestReq, request: Request, p: Principal = Depend
     """Score an arbitrary payload with the AI WAF (dry-run; affects no traffic)."""
     p.need("analyst")
     return {"assessment": request.app.state.node.mlwaf.assess(body.payload)}
+
+
+# ------------------------------------------------------------------ AI Shield (prompt-injection firewall)
+@router.get("/aishield")
+async def aishield_state(request: Request, p: Principal = Depends(principal)):
+    """Prompt-injection firewall configuration for protected AI endpoints."""
+    p.need("analyst")
+    return {"config": request.app.state.node.aishield.summary()}
+
+
+class AishieldPatch(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = Field(None, pattern="^(off|monitor|block)$")
+    threshold: float | None = Field(None, ge=0.3, le=0.95)
+    paths: list[str] | None = None
+
+
+@router.patch("/aishield")
+async def aishield_update(body: AishieldPatch, request: Request, p: Principal = Depends(principal)):
+    """Tune the prompt-injection firewall (platform-wide; superadmin only)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    if "paths" in changes:
+        changes["paths"] = [str(x)[:120] for x in changes["paths"]][:20]
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "aishield")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="aishield", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "aishield_config", keys=sorted(changes))
+    return {"ok": True, "config": node.aishield.summary()}
+
+
+class AishieldTestReq(BaseModel):
+    text: str = Field(..., max_length=8000)
+
+
+@router.post("/aishield/test")
+async def aishield_test(body: AishieldTestReq, request: Request, p: Principal = Depends(principal)):
+    """Scan arbitrary text for prompt injection (dry-run; affects no traffic)."""
+    p.need("analyst")
+    v = aishield_mod.scan_text(body.text, request.app.state.node.aishield.threshold)
+    return {"verdict": {"score": v.score, "flagged": v.flagged, "category": v.category, "reasons": v.reasons}}
 
 
 @router.get("/events/stream")

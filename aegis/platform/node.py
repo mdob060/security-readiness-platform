@@ -39,6 +39,7 @@ from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
 from aegis.core.botdetect import BotPolicy
 from aegis.core.mlops import AnomalyModelRegistry
 from aegis.core.mlwaf import PayloadClassifier
+from aegis.core.aishield import AIShield
 from aegis.core.policy import PolicyEngine, RequestCtx
 from aegis.core.siem import SyslogForwarder
 from aegis.core.threatfeeds import ThreatIntelAggregator
@@ -141,6 +142,7 @@ class Node:
         self.mlwaf = PayloadClassifier()
         self.mlwaf_enabled = False
         self.mlwaf_mode = "monitor"
+        self.aishield = AIShield()
         self.bot_policy = BotPolicy()
         self.policy = PolicyEngine()
         self.ddos_enabled = True
@@ -244,6 +246,7 @@ class Node:
             bots_cfg = await s.get(Setting, "bots")
             policy_cfg = await s.get(Setting, "policy")
             mlwaf_cfg = await s.get(Setting, "mlwaf")
+            aishield_cfg = await s.get(Setting, "aishield")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
@@ -267,6 +270,7 @@ class Node:
                 self.mlwaf.threshold = max(0.5, min(0.99, float(mwc["threshold"])))
             except (TypeError, ValueError):
                 pass
+        self.aishield = AIShield.from_config(aishield_cfg.value if aishield_cfg else None)
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}

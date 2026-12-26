@@ -132,6 +132,24 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
                 node.count(o.id, True, (time.perf_counter() - t0) * 1000)
                 ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
                 return blocked_page("Request blocked by the AI WAF classifier.", ref)
+    # AI Shield: prompt-injection firewall for protected AI/LLM endpoints.
+    if node.aishield.enabled and not is_scan and node.aishield.targets(rel):
+        snippet = ""
+        if body and any(t in ctype for t in ("json", "text", "plain")):
+            snippet = body[:4000].decode("utf-8", "replace")
+        sv = node.aishield.inspect(rel, args, snippet)
+        if sv.flagged:
+            block_ai = node.aishield.should_block(sv)
+            await node.emit("aishield", f"Prompt-injection attempt: {sv.category} (score {sv.score})",
+                            severity="high" if block_ai else "medium", org_id=o.id, source_ip=ip, app=a.slug,
+                            path=rel, rule="prompt-injection", attack="T1059",
+                            data={"score": sv.score, "category": sv.category, "reasons": sv.reasons,
+                                  "mode": node.aishield.mode, "action": "block" if block_ai else "monitor",
+                                  "method": request.method, "scan": is_scan})
+            if block_ai:
+                node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+                ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
+                return blocked_page("Request blocked by the AI prompt-injection shield.", ref)
     # forward
     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP and k.lower() != "cookie"
                and not k.lower().startswith("x-aegis")}
