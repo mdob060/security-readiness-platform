@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter, Request, Response
 
 from aegis.core.policy import RequestCtx
+from aegis.core import mlwaf
 from aegis.platform.deps import client_ip
 from aegis.platform.waf import RequestView, harden_cookie, harden_response_headers
 
@@ -112,6 +113,25 @@ async def proxy(org: str, app: str, request: Request, path: str = ""):
         if verdict.action == "ratelimit":
             return blocked_page("Too many requests - slow down.", ref, 429)
         return blocked_page(f"{verdict.category.upper()} - {verdict.message}", ref)
+    # AI WAF: supervised payload scoring (advisory; complements the signature WAF
+    # by catching obfuscated or novel variants it let through).
+    if node.mlwaf_enabled and not is_scan:
+        snippet = ""
+        if body and any(t in ctype for t in ("json", "text", "xml")):
+            snippet = body[:2000].decode("utf-8", "replace")
+        mlv = node.mlwaf.assess(mlwaf.payload_text(request.method, rel, args, snippet))
+        if mlv["flagged"]:
+            block_ml = node.mlwaf_mode == "block"
+            await node.emit("mlwaf", f"AI WAF flagged a request (score {mlv['score']}, {mlv['engine']})",
+                            severity="high" if block_ml else "low", org_id=o.id, source_ip=ip, app=a.slug,
+                            path=rel, rule="ai-waf", attack="T1190",
+                            data={"score": mlv["score"], "engine": mlv["engine"], "indicators": mlv["indicators"],
+                                  "mode": node.mlwaf_mode, "action": "block" if block_ml else "monitor",
+                                  "method": request.method, "scan": is_scan})
+            if block_ml:
+                node.count(o.id, True, (time.perf_counter() - t0) * 1000)
+                ref = f"{node.name}-{int(time.time() * 1000) % 10**8}"
+                return blocked_page("Request blocked by the AI WAF classifier.", ref)
     # forward
     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP and k.lower() != "cookie"
                and not k.lower().startswith("x-aegis")}

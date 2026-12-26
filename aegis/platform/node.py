@@ -38,6 +38,7 @@ from aegis.core.headers import HeaderPolicy
 from aegis.core.honeypot import Honeypot, MITRE_TECHNIQUE as HONEYPOT_MITRE
 from aegis.core.botdetect import BotPolicy
 from aegis.core.mlops import AnomalyModelRegistry
+from aegis.core.mlwaf import PayloadClassifier
 from aegis.core.policy import PolicyEngine, RequestCtx
 from aegis.core.siem import SyslogForwarder
 from aegis.core.threatfeeds import ThreatIntelAggregator
@@ -137,6 +138,9 @@ class Node:
         self.header_policy = HeaderPolicy()
         self.siem = SyslogForwarder()
         self.ml_registry = AnomalyModelRegistry()
+        self.mlwaf = PayloadClassifier()
+        self.mlwaf_enabled = False
+        self.mlwaf_mode = "monitor"
         self.bot_policy = BotPolicy()
         self.policy = PolicyEngine()
         self.ddos_enabled = True
@@ -239,6 +243,7 @@ class Node:
             siem_cfg = await s.get(Setting, "siem")
             bots_cfg = await s.get(Setting, "bots")
             policy_cfg = await s.get(Setting, "policy")
+            mlwaf_cfg = await s.get(Setting, "mlwaf")
         cfg = (ddos_cfg.value if ddos_cfg else None) or {}
         self.ddos_enabled = bool(cfg.get("enabled", True))
         self.ddos_block_minutes = max(1, int(cfg.get("block_minutes", 15)))
@@ -254,6 +259,14 @@ class Node:
         self.siem = SyslogForwarder.from_config(siem_cfg.value if siem_cfg else None)
         self.bot_policy = BotPolicy.from_config(bots_cfg.value if bots_cfg else None)
         self.policy = PolicyEngine.from_config(policy_cfg.value if policy_cfg else None)
+        mwc = (mlwaf_cfg.value if mlwaf_cfg else None) or {}
+        self.mlwaf_enabled = bool(mwc.get("enabled", False))
+        self.mlwaf_mode = mwc.get("mode", "monitor") if mwc.get("mode") in ("monitor", "block") else "monitor"
+        if "threshold" in mwc:
+            try:
+                self.mlwaf.threshold = max(0.5, min(0.99, float(mwc["threshold"])))
+            except (TypeError, ValueError):
+                pass
         by_id = {o.id: o for o in orgs}
         self.orgs = {o.slug: o for o in orgs}
         self.apps = {(by_id[a.org_id].slug, a.slug): a for a in apps if a.org_id in by_id}

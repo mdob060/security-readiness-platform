@@ -22,6 +22,7 @@ from aegis.core.policy import PolicyEngine, RequestCtx
 from aegis.core.config_vaccine import PRESETS
 from aegis.core.ml_threat import analyze_threats
 from aegis.core import mlops
+from aegis.core import mlwaf
 from aegis.core.reputation import build_reputation
 from aegis.core import soar
 from aegis.db.models import (
@@ -860,6 +861,72 @@ async def policy_test(body: PolicyTestReq, request: Request, p: Principal = Depe
     decision = node.policy.evaluate(RequestCtx(method=body.method, path=body.path,
                                                query=body.query, headers=body.headers, ip=body.ip))
     return {"decision": decision}
+
+
+# ------------------------------------------------------------------ AI WAF (ML payload classifier)
+def _mlwaf_view(node) -> dict:
+    info = node.mlwaf.info()
+    info.update({"enabled": node.mlwaf_enabled, "mode": node.mlwaf_mode})
+    return info
+
+
+@router.get("/mlwaf")
+async def mlwaf_state(request: Request, p: Principal = Depends(principal)):
+    """AI-WAF classifier status: engine (ml/lexical), model card and held-out metrics."""
+    p.need("analyst")
+    return _mlwaf_view(request.app.state.node)
+
+
+class MlwafPatch(BaseModel):
+    enabled: bool | None = None
+    mode: str | None = Field(None, pattern="^(monitor|block)$")
+    threshold: float | None = Field(None, ge=0.5, le=0.99)
+
+
+@router.patch("/mlwaf")
+async def mlwaf_update(body: MlwafPatch, request: Request, p: Principal = Depends(principal)):
+    """Enable/disable the AI WAF and set its mode and decision threshold (superadmin)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    changes = body.model_dump(exclude_none=True)
+    async with node.db.write_lock:
+        async with node.db.sessions() as s, s.begin():
+            row = await s.get(Setting, "mlwaf")
+            cur = dict((row.value if row else None) or {})
+            cur.update(changes)
+            if row:
+                row.value = cur
+            else:
+                s.add(Setting(key="mlwaf", value=cur))
+    await node.refresh_cache(force=True)
+    await node.audit(p.username, "mlwaf_config", keys=sorted(changes))
+    return {"ok": True, "config": _mlwaf_view(node)}
+
+
+@router.post("/mlwaf/train")
+async def mlwaf_train(request: Request, p: Principal = Depends(principal)):
+    """Train and persist the AI-WAF classifier on the labelled payload corpus (superadmin)."""
+    p.need("superadmin")
+    node = request.app.state.node
+    if not node.mlwaf.available:
+        raise HTTPException(503, "scikit-learn/joblib not installed on this node")
+    try:
+        card = node.mlwaf.train(actor=p.username)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(422, str(e))
+    await node.audit(p.username, "mlwaf_train", version=card.version, f1=card.f1)
+    return {"ok": True, "trained": True, "card": mlwaf.asdict(card)}
+
+
+class MlwafTestReq(BaseModel):
+    payload: str = Field(..., max_length=4000)
+
+
+@router.post("/mlwaf/test")
+async def mlwaf_test(body: MlwafTestReq, request: Request, p: Principal = Depends(principal)):
+    """Score an arbitrary payload with the AI WAF (dry-run; affects no traffic)."""
+    p.need("analyst")
+    return {"assessment": request.app.state.node.mlwaf.assess(body.payload)}
 
 
 @router.get("/events/stream")
