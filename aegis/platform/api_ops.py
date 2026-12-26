@@ -24,6 +24,7 @@ from aegis.core.ml_threat import analyze_threats
 from aegis.core import mlops
 from aegis.core import mlwaf
 from aegis.core import aishield as aishield_mod
+from aegis.core import triage as triage_mod
 from aegis.core.reputation import build_reputation
 from aegis.core import soar
 from aegis.db.models import (
@@ -1017,6 +1018,37 @@ async def incidents(request: Request, status: str = "", p: Principal = Depends(p
                            "status": i.status, "attack": i.attack, "attack_name": ATTACK.get(i.attack, ""),
                            "opened_at": i.opened_at, "updated_at": i.updated_at, "closed_at": i.closed_at,
                            "timeline": i.timeline} for i in rows]}
+
+
+@router.post("/incidents/{iid}/triage")
+async def incident_triage(iid: int, request: Request, p: Principal = Depends(principal)):
+    """AI triage: a grounded bilingual summary + recommended response for one incident.
+
+    Uses Claude when a model is configured, otherwise a deterministic rules engine.
+    Advisory only - it explains and recommends, it never acts.
+    """
+    p.need("analyst")
+    node = request.app.state.node
+    async with node.db.sessions() as s:
+        inc = await s.get(Incident, iid)
+        if inc is None or not p.can_see(inc.org_id):
+            raise HTTPException(404, "incident not found")
+        upper = (inc.closed_at or time.time()) + 300
+        base = _scoped(select(Event), Event.org_id, p).where(Event.ts >= inc.opened_at - 1800, Event.ts <= upper)
+        if inc.org_id is not None:
+            base = base.where(Event.org_id == inc.org_id)
+        focus = triage_mod._ip_from_key(inc.key)
+        q = base.where(Event.source_ip == focus) if focus else base
+        evs = (await s.execute(q.order_by(Event.ts.desc()).limit(200))).scalars().all()
+        if not evs and focus:  # fall back to org-wide window if the focus IP has no events
+            evs = (await s.execute(base.order_by(Event.ts.desc()).limit(200))).scalars().all()
+        incident_d = {"title": inc.title, "severity": inc.severity, "kind": inc.kind,
+                      "attack": inc.attack, "status": inc.status, "key": inc.key}
+    agent = request.app.state.agent
+    out = await triage_mod.triage_incident(incident_d, [ev_dict(e) for e in evs],
+                                           llm=getattr(agent, "llm", None), model=getattr(agent, "model", ""))
+    await node.audit(p.username, "incident_triage", incident=iid, engine=out["engine"])
+    return {"incident_id": iid, "triage": out}
 
 
 @router.post("/incidents/{iid}/resolve")
