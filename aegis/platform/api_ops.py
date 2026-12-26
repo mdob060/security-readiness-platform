@@ -25,6 +25,7 @@ from aegis.core import mlops
 from aegis.core import mlwaf
 from aegis.core import aishield as aishield_mod
 from aegis.core import triage as triage_mod
+from aegis.core import rulegen
 from aegis.core.reputation import build_reputation
 from aegis.core import soar
 from aegis.db.models import (
@@ -863,6 +864,24 @@ async def policy_test(body: PolicyTestReq, request: Request, p: Principal = Depe
     decision = node.policy.evaluate(RequestCtx(method=body.method, path=body.path,
                                                query=body.query, headers=body.headers, ip=body.ip))
     return {"decision": decision}
+
+
+class RuleSuggestReq(BaseModel):
+    description: str = Field(..., min_length=3, max_length=1000)
+    samples: list[dict] | None = None
+
+
+@router.post("/policy/suggest")
+async def policy_suggest(body: RuleSuggestReq, request: Request, p: Principal = Depends(principal)):
+    """AI copilot: turn a plain-language threat description into a validated
+    policy-as-code rule, dry-run against any provided samples. The rule is a
+    *suggestion* - enforcing it is a separate PATCH /api/policy by an operator."""
+    p.need("analyst")
+    agent = request.app.state.agent
+    out = await rulegen.propose_rule(body.description, llm=getattr(agent, "llm", None),
+                                     model=getattr(agent, "model", ""), samples=(body.samples or [])[:10])
+    await request.app.state.node.audit(p.username, "policy_suggest", engine=out["engine"], valid=out["valid"])
+    return out
 
 
 # ------------------------------------------------------------------ AI WAF (ML payload classifier)
