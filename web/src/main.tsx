@@ -29,6 +29,7 @@ const Experiments = lazy(() => import("./pages/Experiments"));
 const Reports = lazy(() => import("./pages/Reports"));
 const Defense = lazy(() => import("./pages/Defense"));
 const Advanced = lazy(() => import("./pages/Advanced"));
+const AIDefense = lazy(() => import("./pages/AIDefense"));
 const UsersPage = lazy(() => import("./pages/Users"));
 const Audit = lazy(() => import("./pages/Audit"));
 const Account = lazy(() => import("./pages/Account"));
@@ -58,6 +59,7 @@ function Protected() {
             <Route path="/scanner/:id" element={<Scanner />} />
             <Route path="/waf" element={<Waf />} />
             <Route path="/advanced" element={<Advanced />} />
+            <Route path="/ai-defense" element={<AIDefense />} />
             <Route path="/threats" element={<Threats />} />
             <Route path="/incidents" element={<Incidents />} />
             <Route path="/agent" element={<Agent />} />

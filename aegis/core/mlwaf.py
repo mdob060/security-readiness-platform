@@ -10,8 +10,8 @@ is only recorded.
 
 Two implementations, selected automatically:
 
-* **ML** - when scikit-learn is installed, a character (3-5)-gram
-  ``HashingVectorizer`` feeds an ``SGDClassifier`` (logistic loss). The model
+* **ML** - when scikit-learn is installed, a character (2-5)-gram
+  ``HashingVectorizer`` feeds a ``LogisticRegression`` (balanced classes). The model
   is trained on the labelled corpus in :func:`labeled_corpus`, evaluated on a
   held-out split, and persisted with ``joblib`` beside a JSON *model card*
   that records the version, a SHA-256 of the artefact, and the held-out
@@ -352,7 +352,7 @@ class PayloadClassifier:
         sha = hashlib.sha256(open(path, "rb").read()).hexdigest()
         history = ([self.card.version] + (self.card.history or []))[:20] if self.card else []
         card = WafModelCard(
-            version=version, algo="char(3-5)-gram + SGD(log_loss)", trained_at=time.time(),
+            version=version, algo="char(2-5)-gram HashingVectorizer + LogisticRegression", trained_at=time.time(),
             n_samples=len(texts), n_malicious=int((y == 1).sum()), n_benign=int((y == 0).sum()),
             sha256=sha, precision=round(precision, 3), recall=round(recall, 3), f1=round(f1, 3),
             accuracy=round(accuracy, 3), threshold=self.threshold, history=history)

@@ -114,6 +114,21 @@ def _technique_phrases(facts: dict) -> tuple[str, str]:
     return en, en
 
 
+def _human_duration(seconds: int, lang: str = "en") -> str:
+    if seconds <= 0:
+        return "a short window" if lang == "en" else "فترة قصيرة"
+    if seconds < 90:
+        return f"{seconds} seconds" if lang == "en" else f"{seconds} ثانية"
+    if seconds < 5400:
+        m = round(seconds / 60)
+        return f"{m} minutes" if lang == "en" else f"{m} دقيقة"
+    if seconds < 172800:
+        h = round(seconds / 3600)
+        return f"{h} hours" if lang == "en" else f"{h} ساعة"
+    d = round(seconds / 86400)
+    return f"{d} days" if lang == "en" else f"{d} يوم"
+
+
 def offline_triage(facts: dict) -> dict:
     sev = facts["severity"]
     n = facts["n_events"]
@@ -123,8 +138,8 @@ def offline_triage(facts: dict) -> dict:
     tech_en, _ = _technique_phrases(facts)
     kind_en = ", ".join(_KIND_LABEL.get(k, k) for k in facts["event_kinds"]) or "security events"
     win = facts["window_seconds"]
-    win_txt_en = f"over {win} seconds" if win else "in a short window"
-    win_txt_ar = f"خلال {win} ثانية" if win else "خلال فترة قصيرة"
+    win_txt_en = f"over {_human_duration(win, 'en')}" if win else "in a short window"
+    win_txt_ar = f"خلال {_human_duration(win, 'ar')}" if win else "خلال فترة قصيرة"
 
     summary_en = (f"{src_txt}{multi} generated {n} {kind_en} {win_txt_en}, consistent with "
                   f"{tech_en}. The incident was opened automatically at {sev} severity.")

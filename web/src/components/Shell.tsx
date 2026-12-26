@@ -33,6 +33,7 @@ const GROUPS: { ar: string; en: string; items: Item[] }[] = [
     { to: "/waf", icon: <ShieldCheck size={17} />, ar: "الجدار الناري WAF", en: "WAF & Policies" },
     { to: "/cdn", icon: <Globe2 size={17} />, ar: "Zero-Trust CDN", en: "Zero-Trust CDN" },
     { to: "/advanced", icon: <Sparkles size={17} />, ar: "القدرات المتقدمة", en: "Advanced Security", role: "analyst" },
+    { to: "/ai-defense", icon: <BrainCircuit size={17} />, ar: "الدفاع بالذكاء الاصطناعي", en: "AI Defense", role: "analyst" },
     { to: "/log", icon: <ScrollText size={17} />, ar: "سجل الشفافية", en: "Transparency Log" },
   ] },
   { ar: "المختبر والتقارير", en: "Lab & Reports", items: [
