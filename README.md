@@ -36,6 +36,7 @@
 | **WAF / data plane** | Reverse proxy at `/p/<org>/<app>/`. It has CRS-style signatures mapped to **MITRE ATT&CK**, positive-model **virtual patches**, IP/CIDR blocks shared by all gateways, rate limiting and security-header hardening. Each organization runs in block or monitor mode. |
 | **Scanner + auto-fix** | Strix-style scanner. It crawls the app, then tests SQLi (error, boolean, auth bypass), XSS, path traversal, command injection, open redirects, default credentials, exposed `.env`/`.git`/backups, headers, banners, CORS and cookies, plus TCP port scans of assets. **Auto-fix** creates a virtual patch, header hardening or a firewall rule (exportable as **nftables**), then **re-scans to prove** the fix worked. |
 | **AI SOC agent** | Has 18 risk-rated tools, a lead-only playbook loop (attack burst → incident + IP block, failover incidents, BFT tampering → isolate edge), and three autonomy levels: observe / assist / autonomous. High-risk actions need human approval. It chats in Arabic and English, with offline rules or Claude (optional `ANTHROPIC_API_KEY`). |
+| **Multi-agent SOC** (`aegis/agents/`) | A guarded orchestration layer over the platform: `red` (ATT&CK-mapped attack *simulation* planning), `blue` (read-only detection via `ml_threat`, *proposed* SOAR response), `reporter` (bilingual report + SIEM export) and `improver` (reversible improvement proposals), tied together by a LangGraph-or-sequential orchestrator. Scope-locked to the lab, with an append-only audit log, a kill switch and a human approval gate; no agent executes an attack or mutates a live system. Run `python -m aegis.agents.run --target aegis`. See [docs/agents.md](docs/agents.md). |
 | **Zero-trust CDN** | Every response is Ed25519-signed by the origin. The gateway verifies the digest, signature, freshness and nonce, and has a rollback guard. Each edge has a circuit breaker with failover, and a **BFT quorum** monitor checks the edges. Config Vaccine and canary rollout protect configuration changes. |
 | **Transparency log** | An RFC 9162 Merkle tree shared by all gateways. The leader signs checkpoints every 20 s. Verification detects modified, rewritten or truncated history, and you can request inclusion proofs. |
 | **Experiments** | The **10 experiments** in section 7 of the discussion document run automatically and produce the **section 8 metrics table** (UI page, `make bench`, `results/report-*.md`). |
@@ -159,6 +160,7 @@ make e2e                                  # Playwright browser tests against the
 * [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) is a 15-minute live demo script for the defense
 * [docs/TESTING.md](docs/TESTING.md) covers the test strategy, experiments and how to reproduce the numbers
 * [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and [docs/AI_AGENT.md](docs/AI_AGENT.md)
+* [docs/agents.md](docs/agents.md) describes the multi-agent SOC layer (red / blue / reporter / improver), its guardrails, and how to run and test each agent
 
 ## Scope (honest limits)
 
