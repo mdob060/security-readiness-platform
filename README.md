@@ -59,6 +59,18 @@ These endpoints back the **Advanced Security** console page. All require an auth
 
 The interactive OpenAPI/Swagger reference lists every parameter at `http://127.0.0.1:8080/api/docs`.
 
+## Quick start (Kali Linux — one file, no Docker)
+
+**Easiest way to open the platform.** Extract the project, go into the folder and run:
+```bash
+bash start-aegis-kali.sh
+```
+It prepares an isolated Python environment, installs the dependencies (first run only),
+starts the whole platform (3 gateways + load balancer, origin, 2 CDN edges, monitor and the
+demo app), prints the admin password and opens the browser at `http://127.0.0.1:8080`.
+Press **Ctrl+C** in that window to stop everything cleanly. No Docker and no root required;
+internet is needed only the first time to fetch the Python packages.
+
 ## Quick start (Kali Linux + Docker)
 
 **One command.** Put `kali_install.sh` and `AEGIS-v4.0.0-source.zip` in `~/Downloads`, then run:
