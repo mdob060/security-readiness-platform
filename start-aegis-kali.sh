@@ -17,10 +17,15 @@
 # =============================================================================
 set -euo pipefail
 
-PORT=8080
-URL="http://127.0.0.1:${PORT}"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
+
+# Load .env (if present) so ANTHROPIC_API_KEY and other settings reach the platform.
+if [[ -f "$ROOT/.env" ]]; then set -a; . "$ROOT/.env"; set +a; fi
+
+PORT="${AEGIS_PORT:-8080}"             # override: AEGIS_PORT=9000 bash start-aegis-kali.sh
+GATEWAYS="${AEGIS_GATEWAYS:-3}"        # lighter/faster on a small VM: AEGIS_GATEWAYS=1 bash start-aegis-kali.sh
+URL="http://127.0.0.1:${PORT}"
 
 c()    { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()   { printf '\033[1;32m[ok]\033[0m %s\n' "$*"; }
@@ -63,8 +68,8 @@ fi
 # ------------------------------------------------------------- 3. launch -----
 LOG="$ROOT/data/run-kali.log"
 mkdir -p "$ROOT/data"
-c "Starting AEGIS (3 gateways, load balancer, CDN, monitor)…"
-"$PY" scripts/run_local.py --port "$PORT" >"$LOG" 2>&1 &
+c "Starting AEGIS (${GATEWAYS} gateway(s), load balancer, CDN, monitor)…"
+"$PY" scripts/run_local.py --port "$PORT" --gateways "$GATEWAYS" >"$LOG" 2>&1 &
 APP_PID=$!
 
 cleanup() {
@@ -95,6 +100,12 @@ for _ in $(seq 1 20); do [[ -s "$PWF" ]] && break; sleep 1; done
 PASS="$(cat "$PWF" 2>/dev/null || echo '(see data/initial_admin_password.txt)')"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 
+if [[ -n "${ANTHROPIC_API_KEY:-}" || -n "${ANTHROPIC_AUTH_TOKEN:-}" ]]; then
+  AI="Claude connected ✓  (model ${AEGIS_AGENT_MODEL:-claude-opus-5-5}) — AI agent & triage are live"
+else
+  AI="rules mode (no key). To enable Claude: add  ANTHROPIC_API_KEY=sk-ant-...  to .env, then restart"
+fi
+
 cat <<EOF
 
 =====================================================================
@@ -104,6 +115,7 @@ cat <<EOF
   From a phone     : http://${IP:-<this-machine-ip>}:${PORT}   (same Wi-Fi)
   Username (اسم المستخدم) : admin
   Password (كلمة المرور)  : ${PASS}
+  AI / Agent       : ${AI}
 ---------------------------------------------------------------------
   Try the attack demo : (new terminal)  $VENV/bin/python scripts/redteam_demo.py
   Live self-test      : (new terminal)  $VENV/bin/python scripts/verify.py --password '$PASS'

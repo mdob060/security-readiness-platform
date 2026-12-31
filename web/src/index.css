@@ -43,10 +43,25 @@ body {
 .btn, .btn-primary, .btn-ghost, .btn-danger {
   @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition
     disabled:cursor-not-allowed disabled:opacity-50;
+  /* Explicit sRGB colours (no oklch / oklab-gradient) so every button paints on every
+     browser, including older Firefox builds that do not render oklab gradients. */
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
 }
-.btn-primary { @apply bg-cyan-500 bg-gradient-to-r from-cyan-500 to-sky-500 text-ink-950 font-semibold shadow-[0_0_24px_-6px_rgba(34,211,238,0.8)] hover:brightness-110; }
-.btn-ghost { @apply border border-white/10 bg-white/[0.03] text-slate-200 hover:border-cyan-400/40 hover:bg-cyan-400/5; }
-.btn-danger { @apply border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20; }
+.btn:hover, .btn-ghost:hover { border-color: rgba(34, 211, 238, 0.45); background-color: rgba(34, 211, 238, 0.07); }
+.btn-primary {
+  background-color: #0891b2;
+  background-image: linear-gradient(90deg, #06b6d4, #0ea5e9);
+  border-color: transparent;
+  color: #03050b;
+  font-weight: 600;
+  box-shadow: 0 0 24px -6px rgba(34, 211, 238, 0.8);
+}
+.btn-primary:hover { filter: brightness(1.1); }
+.btn-ghost { background-color: rgba(255, 255, 255, 0.03); border-color: rgba(255, 255, 255, 0.1); color: #e2e8f0; }
+.btn-danger { background-color: rgba(244, 63, 94, 0.12); border-color: rgba(244, 63, 94, 0.35); color: #fda4af; }
+.btn-danger:hover { background-color: rgba(244, 63, 94, 0.22); }
 .input {
   @apply w-full rounded-xl border border-white/10 bg-ink-850 px-3 py-2 text-sm text-slate-100 outline-none
     placeholder:text-slate-500 focus:border-cyan-400/60 focus:ring-2 focus:ring-cyan-400/15;
