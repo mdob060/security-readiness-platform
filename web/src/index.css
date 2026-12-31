@@ -44,7 +44,7 @@ body {
   @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition
     disabled:cursor-not-allowed disabled:opacity-50;
 }
-.btn-primary { @apply bg-gradient-to-r from-cyan-500 to-sky-500 text-ink-950 shadow-[0_0_24px_-6px_rgba(34,211,238,0.8)] hover:brightness-110; }
+.btn-primary { @apply bg-cyan-500 bg-gradient-to-r from-cyan-500 to-sky-500 text-ink-950 font-semibold shadow-[0_0_24px_-6px_rgba(34,211,238,0.8)] hover:brightness-110; }
 .btn-ghost { @apply border border-white/10 bg-white/[0.03] text-slate-200 hover:border-cyan-400/40 hover:bg-cyan-400/5; }
 .btn-danger { @apply border border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20; }
 .input {

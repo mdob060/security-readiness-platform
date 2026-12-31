@@ -65,7 +65,12 @@ export default function Login() {
               ))}
             </div>
           </div>
-          <div className="text-xs text-slate-500">{lang === "ar" ? b.student_name_ar : b.student_name_en} · {lang === "ar" ? b.university_ar : b.university_en}</div>
+          <div className="text-xs text-slate-500">
+            <div>{lang === "ar" ? b.student_name_ar : b.student_name_en} · {lang === "ar" ? b.university_ar : b.university_en}</div>
+            {(b.supervisor_ar || b.supervisor_en) && (
+              <div className="mt-1 text-slate-600">{tr("إشراف", "Supervised by")}: {lang === "ar" ? b.supervisor_ar : b.supervisor_en}</div>
+            )}
+          </div>
         </div>
       </div>
       <div className="flex items-center justify-center p-6">
@@ -113,6 +118,13 @@ export default function Login() {
             {tr("الجلسة محمية بكوكي HttpOnly وSameSite=Strict، وتُقفل الحسابات بعد 5 محاولات فاشلة. يدعم التحقق الثنائي TOTP.",
               "Session: HttpOnly + SameSite=Strict cookie; accounts lock after 5 failures; TOTP two-factor supported.")}
           </p>
+          <div className="mt-5 border-t border-white/5 pt-4 text-center text-[11px] leading-5 text-slate-500 lg:hidden">
+            <div>{lang === "ar" ? b.student_name_ar : b.student_name_en}{b.student_id ? ` · ${b.student_id}` : ""}</div>
+            <div>{lang === "ar" ? b.university_ar : b.university_en}</div>
+            {(b.supervisor_ar || b.supervisor_en) && (
+              <div>{tr("إشراف", "Supervised by")}: {lang === "ar" ? b.supervisor_ar : b.supervisor_en}</div>
+            )}
+          </div>
         </form>
       </div>
     </div>
