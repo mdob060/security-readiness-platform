@@ -46,8 +46,27 @@ export default function Agent() {
         subtitle={tr("محلل أمني آلي يعمل 24/7 على البوابة القائدة: يراقب الأحداث، يفتح الحوادث، يحظر المهاجمين، ويرقّع الثغرات — بأدوات مقيّدة بالصلاحيات ومستوى خطورة، والإجراءات الحساسة تتطلب موافقة بشرية.",
           "A 24/7 automated analyst on the leader gateway: watches events, opens incidents, blocks attackers and patches findings — with permission-scoped, risk-rated tools; sensitive actions need human approval.")} />
 
+      {s && (
+        <div className={`mb-4 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 text-sm ${s.brain === "claude" ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-100" : "border-amber-400/30 bg-amber-400/10 text-amber-100"}`}>
+          <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${s.brain === "claude" ? "bg-emerald-400/20 text-emerald-300" : "bg-amber-400/20 text-amber-300"}`}>
+            {s.brain === "claude" ? <Sparkles size={16} /> : <Cpu size={16} />}
+          </span>
+          {s.brain === "claude" ? (
+            <div><span className="font-semibold">{tr("الذكاء الاصطناعي متصل بـ Claude", "AI connected to Claude")}</span>
+              <span className="opacity-80"> · {s.model} · {tr("الوكيل والتحليل الذكي يعملان", "agent & smart triage are live")}</span></div>
+          ) : (
+            <div><span className="font-semibold">{tr("وضع القواعد المحلي — Claude غير متصل", "Local rules mode — Claude not connected")}</span>
+              <span className="opacity-80"> — {tr("أضِف ANTHROPIC_API_KEY إلى ملف .env ثم أعد تشغيل المنصة لتفعيل الوكيل الذكي", "add ANTHROPIC_API_KEY to the .env file and restart to enable the AI agent")}</span></div>
+          )}
+          <span className={`ms-auto inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${s.brain === "claude" ? "bg-emerald-400/20 text-emerald-200" : "bg-amber-400/20 text-amber-200"}`}>
+            <span className={`h-2 w-2 rounded-full ${s.brain === "claude" ? "bg-emerald-400" : "bg-amber-400"}`} />
+            {s.brain === "claude" ? tr("متصل", "Connected") : tr("غير متصل", "Not connected")}
+          </span>
+        </div>
+      )}
+
       <div className="grid gap-4 xl:grid-cols-[1fr_380px]">
-        <Card bodyClass="flex h-[640px] flex-col p-0" title={<span className="flex items-center gap-2">{tr("محادثة", "Chat")} <Badge tone={s?.brain === "llm" ? "violet" : "cyan"}><Cpu size={10} />{s?.brain === "llm" ? `Claude · ${s?.model}` : tr("محرك قواعد محلي", "offline rules engine")}</Badge></span>}
+        <Card bodyClass="flex h-[640px] flex-col p-0" title={<span className="flex items-center gap-2">{tr("محادثة", "Chat")} <Badge tone={s?.brain === "claude" ? "violet" : "cyan"}><Cpu size={10} />{s?.brain === "claude" ? `Claude · ${s?.model}` : tr("محرك قواعد محلي", "offline rules engine")}</Badge></span>}
           actions={<button className="text-slate-500 hover:text-white" title="clear" onClick={async () => { await del("/api/agent/chat"); chat.reload(); }}><Eraser size={16} /></button>}>
           <div ref={box} className="flex-1 space-y-4 overflow-auto p-5 scrollbar-thin">
             {!chat.data?.messages.length && (
